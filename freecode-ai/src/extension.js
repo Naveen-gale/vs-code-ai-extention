@@ -9,6 +9,7 @@ const { SmartQuotaManager } = require("./quota/smartQuotaManager");
 const { registerInlineProvider } = require("./autocomplete/inlineProvider");
 const { StatusBarManager } = require("./statusbar/statusBarManager");
 const { ProviderQuickPick } = require("./statusbar/providerQuickPick");
+const { AgentController } = require("./agent/agentController");
 
 /**
  * Activates the FreeCode AI extension.
@@ -43,12 +44,28 @@ function activate(context) {
             secretManager,
             usageTracker,
             providerManager,
-            initialProvider: activeProvider || null
+            initialProvider: activeProvider || null,
+            context
         });
+
+        // Initialize Backend Coding Agent Orchestrator (reuses existing providers/quota)
+        const workspaceRoot = (vscode.workspace && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0])
+            ? vscode.workspace.workspaceFolders[0].uri.fsPath
+            : null;
+        const agentController = new AgentController({
+            providerManager,
+            secretManager,
+            usageTracker,
+            quotaManager,
+            context,
+            workspaceRoot
+        });
+        agentController.initialize();
 
         // Initialize and register the Sidebar Webview View Provider
         const sidebarProvider = new FreeCodeSidebarProvider(context.extensionUri, {
             chatController,
+            agentController,
             secretManager,
             usageTracker,
             providerManager,
