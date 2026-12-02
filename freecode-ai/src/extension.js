@@ -10,6 +10,7 @@ const { registerInlineProvider } = require("./autocomplete/inlineProvider");
 const { StatusBarManager } = require("./statusbar/statusBarManager");
 const { ProviderQuickPick } = require("./statusbar/providerQuickPick");
 const { AgentController } = require("./agent/agentController");
+const { fileTools } = require("./agent/tools/fileTools");
 
 /**
  * Activates the FreeCode AI extension.
@@ -52,6 +53,25 @@ function activate(context) {
         const workspaceRoot = (vscode.workspace && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0])
             ? vscode.workspace.workspaceFolders[0].uri.fsPath
             : null;
+        if (vscode.workspace && typeof vscode.workspace.onDidChangeTextDocument === "function") {
+            context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
+                if (event.document && event.document.uri && event.document.uri.fsPath) {
+                    fileTools.invalidateWorkspaceCache(event.document.uri.fsPath);
+                }
+            }));
+        }
+        if (vscode.workspace && typeof vscode.workspace.onDidSaveTextDocument === "function") {
+            context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((document) => {
+                if (document.uri && document.uri.fsPath) {
+                    fileTools.invalidateWorkspaceCache(document.uri.fsPath);
+                }
+            }));
+        }
+        for (const eventName of ["onDidCreateFiles", "onDidDeleteFiles", "onDidRenameFiles"]) {
+            if (vscode.workspace && typeof vscode.workspace[eventName] === "function") {
+                context.subscriptions.push(vscode.workspace[eventName](() => fileTools.invalidateWorkspaceCache()));
+            }
+        }
         const agentController = new AgentController({
             providerManager,
             secretManager,

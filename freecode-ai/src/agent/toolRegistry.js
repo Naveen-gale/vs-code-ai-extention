@@ -22,9 +22,17 @@ const ToolCategory = Object.freeze({
 });
 
 const DEFAULT_STAGE_POLICY = Object.freeze({
-  stage: 2,
+  stage: 1,
   allowWorkspaceModification: true,
   allowTerminalExecution: true,
+  requireApprovalForEdits: true,
+  requireApprovalForTerminal: true
+});
+
+const DEFAULT_STAGE_02_POLICY = Object.freeze({
+  stage: 2,
+  allowWorkspaceModification: false,
+  allowTerminalExecution: false,
   requireApprovalForEdits: true,
   requireApprovalForTerminal: true
 });
@@ -181,9 +189,33 @@ class AgentToolRegistry {
     registry.registerTool({
       name: 'searchText',
       category: ToolCategory.SEARCH,
-      description: 'Search text across workspace files.',
+      description: 'Search exact text, code patterns, declarations, or references in workspace files.',
       requiresApproval: false,
-      execute: async ({ workspaceRoot, query, maxMatches }) => searchTools.searchWorkspaceText(workspaceRoot, query, { maxMatches })
+      execute: async ({ workspaceRoot, query, maxMatches, mode, signal }) => searchTools.searchWorkspaceText(workspaceRoot, query, { maxMatches, mode, signal })
+    });
+
+    registry.registerTool({
+      name: 'searchFilename',
+      category: ToolCategory.SEARCH,
+      description: 'Find workspace files by filename or glob-like pattern.',
+      requiresApproval: false,
+      execute: async ({ workspaceRoot, query, maxMatches, signal }) => searchTools.searchWorkspaceByFilename(workspaceRoot, query, { maxMatches, signal })
+    });
+
+    registry.registerTool({
+      name: 'searchSymbol',
+      category: ToolCategory.SEARCH,
+      description: 'Find function, class, or variable declarations by name.',
+      requiresApproval: false,
+      execute: async ({ workspaceRoot, query, symbolType, maxMatches, signal }) => searchTools.searchWorkspaceText(workspaceRoot, query, { mode: symbolType || 'function', maxMatches, signal })
+    });
+
+    registry.registerTool({
+      name: 'findReferences',
+      category: ToolCategory.SEARCH,
+      description: 'Find text references to a symbol or identifier across workspace files.',
+      requiresApproval: false,
+      execute: async ({ workspaceRoot, query, maxMatches, signal }) => searchTools.searchWorkspaceText(workspaceRoot, query, { maxMatches, signal })
     });
 
     registry.registerTool({
@@ -191,7 +223,7 @@ class AgentToolRegistry {
       category: ToolCategory.READ,
       description: 'Read a single workspace file with secret redaction.',
       requiresApproval: false,
-      execute: async ({ workspaceRoot, filePath, maxBytes }) => fileTools.readWorkspaceFile(workspaceRoot, filePath, { maxBytes })
+      execute: async ({ workspaceRoot, filePath, maxBytes, signal }) => fileTools.readWorkspaceFile(workspaceRoot, filePath, { maxBytes, signal })
     });
 
     registry.registerTool({
@@ -237,5 +269,6 @@ module.exports = {
   AgentToolRegistry,
   ToolCategory,
   DEFAULT_STAGE_POLICY,
-  DEFAULT_STAGE_01_POLICY: DEFAULT_STAGE_POLICY
+  DEFAULT_STAGE_01_POLICY: DEFAULT_STAGE_POLICY,
+  DEFAULT_STAGE_02_POLICY
 };

@@ -14,11 +14,13 @@ const IntentRoute = Object.freeze({
 
 const CONVERSATIONAL_PREFIX = /^\s*(what\s+is|what\s+are|what's|explain|how\s+does|how\s+do|how\s+to|why\s+does|why\s+is|show\s+me\s+(?:an?\s+)?example|give\s+me\s+(?:an?\s+)?example|example\s+of|difference\s+between|compare|define|describe|tell\s+me\s+about|write\s+(?:a|an)\s+(?:simple\s+)?(?:function|snippet|example|program)\b)/i;
 
-const WORKSPACE_NOUN_RX = /\b(my\s+project|this\s+project|the\s+project|our\s+project|my\s+app|existing\s+application|my\s+application|my\s+website|my\s+site|my\s+codebase|the\s+codebase|this\s+repo|my\s+repo|repository|workspace|directory|folder|package\.json|source\s+files?|all\s+files)\b/i;
+const WORKSPACE_NOUN_RX = /\b(my\s+project|this\s+project|the\s+project|our\s+project|my\s+app|this\s+app|existing\s+application|my\s+application|my\s+website|my\s+site|my\s+codebase|the\s+codebase|this\s+repo|my\s+repo|repository|workspace|directory|folder|package\.json|source\s+files?|all\s+files)\b/i;
 
 const FILE_EXT_RX = /\b[\w./-]+\.(?:js|jsx|ts|tsx|py|html|css|scss|json|md|java|go|rs|cpp|c|cs|php|rb)\b/i;
 
-const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|fix\s+bugs?|debug|diagnose|refactor|implement|build|create|modify|edit|update|patch|add\s+feature|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
+const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|find|search|locate|inspect|investigate|understand|map|summari[sz]e|fix\s+bugs?|debug|diagnose|refactor|implement|build|create|modify|edit|update|patch|add\s+feature|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
+
+const INVESTIGATION_TARGET_RX = /\b(project|app|application|code|codebase|repo|repository|workspace|files?|folders?|directory|architecture|structure|function|class|login|auth|test)\b/i;
 
 const AMBIGUOUS_SHORT_RX = /^\s*(?:fix\s+(?:this|it|bugs?)|improve\s+(?:this|it)|refactor\s+(?:this|it)|update\s+(?:this|it)|make\s+it\s+responsive|run\s+it|build\s+(?:a|an)\s+\w+(?:\s+\w+)?|add\s+\w+(?:\s+\w+)?)\s*[.!?]?\s*$/i;
 
@@ -58,6 +60,7 @@ function classifyIntent(text, options = {}) {
   const hasWorkspaceRef = WORKSPACE_NOUN_RX.test(raw);
   const hasFileRef = FILE_EXT_RX.test(raw);
   const hasAgentVerb = AGENT_ACTION_VERBS_RX.test(raw);
+  const hasInvestigationTarget = INVESTIGATION_TARGET_RX.test(raw);
 
   // Explicit run project / tests / diagnose errors is always an Agent task
   if (/\b(run\s+(?:my\s+|the\s+)?(?:project|app|tests?|test\s+suite|build|npm\s+test)|diagnose\s+errors?)\b/i.test(raw)) {
@@ -91,6 +94,14 @@ function classifyIntent(text, options = {}) {
     return {
       route: IntentRoute.AGENT,
       reason: 'Workspace investigation, editing, or verification task',
+      effectiveGoal: raw
+    };
+  }
+
+  if (options.hasWorkspace && hasAgentVerb && hasInvestigationTarget) {
+    return {
+      route: IntentRoute.AGENT,
+      reason: 'Workspace investigation request',
       effectiveGoal: raw
     };
   }

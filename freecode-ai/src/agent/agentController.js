@@ -162,6 +162,8 @@ class AgentController {
     }
     const defaults = {
       summary: '',
+      inspectedFiles: [],
+      searchHits: [],
       changesSummary: [],
       filesCreated: [],
       filesModified: [],
@@ -699,6 +701,8 @@ class AgentController {
       pausedFromState: null,
       activeRole: null,
       planningCompleted: false,
+      investigationCompleted: false,
+      investigationOnly: Boolean(options.investigationOnly),
       executionCompleted: false,
       verificationSatisfied: false,
       workspaceRoot: effectiveWorkspaceRoot || null,
@@ -773,6 +777,7 @@ class AgentController {
   async _executePipeline(task, options = {}) {
     this._ensureTaskDefaults(task);
     const workspaceRoot = options.workspaceRoot !== undefined ? options.workspaceRoot : task.workspaceRoot;
+    const investigationOnly = options.investigationOnly === true || task.investigationOnly === true;
 
     // ------------------------------------------------------------------
     // 1. PLANNER ROLE
@@ -809,7 +814,7 @@ class AgentController {
 
       // Stage 01 / Plan-only boundary OR missing workspace:
       // Planning completion MUST NEVER be confused with overall task COMPLETED!
-      if (options.planOnly === true || !workspaceRoot) {
+      if (!investigationOnly && (options.planOnly === true || !workspaceRoot)) {
         this.transitionTaskState(task, AGENT_STATES.WAITING_FOR_APPROVAL);
         task.executionCompleted = false;
         task.verificationSatisfied = false;
@@ -840,16 +845,62 @@ class AgentController {
 
     let investigation;
     try {
-      investigation = await this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR).execute({
+      const investigator = this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR);
+      const investigationContext = {
         goal: task.goal,
         plan: task.plan,
         workspaceRoot
-      });
+      };
+      if (investigationOnly && workspaceRoot) {
+        const outcome = await this._invokeRoleWithProvider(
+          task,
+          investigator,
+          investigationContext,
+          options
+        );
+        if (outcome.interrupted) {
+          return await this._saveAndBroadcast(task);
+        }
+        investigation = outcome.result;
+      } else {
+        investigation = await investigator.execute(investigationContext, {
+          signal: this._abortController && this._abortController.signal
+        });
+      }
     } catch (invErr) {
       return await this._failTask(task, invErr);
     }
 
     if (task.status === AGENT_STATES.PAUSED || task.status === AGENT_STATES.CANCELLED) {
+      return await this._saveAndBroadcast(task);
+    }
+
+    if (investigationOnly) {
+      task.investigationCompleted = true;
+      task.executionCompleted = false;
+      task.verificationSatisfied = false;
+      task.executionSummary.summary = investigation.summary || (
+        investigation.inspectedFiles.length > 0
+          ? `Read-only investigation inspected ${investigation.inspectedFiles.length} workspace file(s).`
+          : 'No eligible workspace files were available to inspect.'
+      );
+      task.executionSummary.inspectedFiles = investigation.inspectedFiles.map((file) => file.filePath);
+      task.executionSummary.searchHits = (investigation.searchHits || []).slice(0, 30);
+      task.executionSummary.limitations = [
+        task.plan && task.plan.shouldModify
+          ? 'Investigation is complete. No files were modified and no commands were run; implementation requires a later stage.'
+          : 'This was a read-only investigation. No files were modified and no commands were run.'
+      ];
+      this.transitionTaskState(task, AGENT_STATES.INVESTIGATION_COMPLETED);
+      task.activeRole = null;
+      task.finalMessage = ReportGenerator.formatChatResponse(task);
+      this.permissionManager.clearTask(task.id);
+      this._appendEvent(task, {
+        stage: AGENT_STATES.INVESTIGATION_COMPLETED,
+        role: null,
+        eventType: 'investigation_completed',
+        message: 'Read-only workspace investigation completed.'
+      });
       return await this._saveAndBroadcast(task);
     }
 
