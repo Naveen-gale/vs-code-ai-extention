@@ -33,7 +33,10 @@ class ReportGenerator {
     const plan = task.plan || null;
 
     // 1. Honest top-level status / completion summary
-    if (task.status === AGENT_STATES.CANCELLED) {
+    if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED) {
+      lines.push('**Investigation complete — implementation not performed.**');
+      if (results.summary) lines.push(`\n${redactSecretsFromString(results.summary)}`);
+    } else if (task.status === AGENT_STATES.CANCELLED) {
       lines.push(`Task stopped: **${task.title || 'Coding Task'}**`);
       if (results.rejectionNote) {
         lines.push(`\n${results.rejectionNote}`);
@@ -62,10 +65,27 @@ class ReportGenerator {
       for (const item of results.changesSummary) {
         lines.push(`- ${redactSecretsFromString(item)}`);
       }
-    } else if (task.planningCompleted && !task.executionCompleted && plan && Array.isArray(plan.steps) && plan.steps.length > 0) {
+
+    } else if (task.status !== AGENT_STATES.INVESTIGATION_COMPLETED && task.planningCompleted && !task.executionCompleted && plan && Array.isArray(plan.steps) && plan.steps.length > 0) {
       lines.push('\n**Planned Steps**');
       plan.steps.forEach((step, idx) => {
         lines.push(`${idx + 1}. **${redactSecretsFromString(step.title)}** — ${redactSecretsFromString(step.description || '')}`);
+      });
+    }
+
+    if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED && Array.isArray(results.inspectedFiles)) {
+      lines.push('\n**Files inspected**');
+      if (results.inspectedFiles.length > 0) {
+        results.inspectedFiles.forEach((file) => lines.push(`- \`${redactSecretsFromString(file)}\``));
+      } else {
+        lines.push('- No eligible files were inspected.');
+      }
+    }
+
+    if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED && Array.isArray(results.searchHits) && results.searchHits.length > 0) {
+      lines.push('\n**Relevant evidence**');
+      results.searchHits.slice(0, 12).forEach((hit) => {
+        lines.push(`- \`${redactSecretsFromString(hit.filePath)}:${hit.line}\`: ${redactSecretsFromString(hit.preview)}`);
       });
     }
 

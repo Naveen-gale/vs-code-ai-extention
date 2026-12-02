@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readWorkspaceFile } = require('./fileTools');
 
 /**
  * Detect available test or diagnostic command for the workspace without running anything.
@@ -26,9 +27,19 @@ function detectTestCommand(workspaceRoot) {
   ];
 
   for (const cand of pkgCandidates) {
-    if (fs.existsSync(cand.pkgPath)) {
-      try {
-        const pkg = JSON.parse(fs.readFileSync(cand.pkgPath, 'utf8'));
+    const relative = path.relative(workspaceRoot, cand.pkgPath);
+    let pkgText;
+    try {
+      pkgText = readWorkspaceFile(workspaceRoot, relative, { maxBytes: 64000 }).content;
+    } catch (err) {
+      if (!['BINARY_FILE_BLOCKED', 'UNSUPPORTED_FILE_TYPE', 'SENSITIVE_FILE_BLOCKED', 'FILE_NOT_FOUND', 'SYMLINK_BLOCKED', 'NOT_A_FILE', 'EACCES', 'EPERM', 'ENOENT'].includes(err.code)) {
+        throw err;
+      }
+      continue;
+    }
+
+    try {
+        const pkg = JSON.parse(pkgText);
         const testScript = pkg.scripts && pkg.scripts.test;
         if (testScript && !testScript.includes('no test specified')) {
           return {
@@ -37,11 +48,23 @@ function detectTestCommand(workspaceRoot) {
             source: path.relative(workspaceRoot, cand.pkgPath).replace(/\\/g, '/')
           };
         }
-      } catch (_) {}
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
     }
   }
 
-  if (fs.existsSync(path.join(workspaceRoot, 'pytest.ini')) || fs.existsSync(path.join(workspaceRoot, 'pyproject.toml'))) {
+  const hasPythonTestConfig = ['pytest.ini', 'pyproject.toml'].some((relative) => {
+    try {
+      readWorkspaceFile(workspaceRoot, relative, { maxBytes: 1 });
+      return true;
+    } catch (err) {
+      if (['FILE_NOT_FOUND', 'SYMLINK_BLOCKED', 'SENSITIVE_FILE_BLOCKED', 'NOT_A_FILE', 'UNSUPPORTED_FILE_TYPE', 'EACCES', 'EPERM', 'ENOENT'].includes(err.code)) {
+        return false;
+      }
+      throw err;
+    }
+  });
+  if (hasPythonTestConfig) {
     return {
       hasTests: true,
       command: 'pytest',

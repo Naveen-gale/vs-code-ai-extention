@@ -43,6 +43,18 @@ function redactSecretsFromString(value) {
   for (const rx of SECRET_TEXT_PATTERNS) {
     clean = clean.replace(rx, '[REDACTED]');
   }
+  clean = clean.replace(
+    /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/gi,
+    '[REDACTED PRIVATE KEY]'
+  );
+  clean = clean.replace(
+    /(["']?[a-z0-9_-]*(?:api[_-]?key|client[_-]?(?:secret|token|key)|consumer[_-]?(?:secret|token|key)|access[_-]?(?:secret|token|key)|refresh[_-]?(?:secret|token|key)|auth[_-]?(?:secret|token|key)|(?:github|gitlab|aws|stripe|slack)[_-]?(?:secret|token|key)|password|passwd|token|secret|credential|private[_-]?key|database[_-]?url|connection[_-]?string)[a-z0-9_-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+    '$1[REDACTED]'
+  );
+  clean = clean.replace(
+    /\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^:/@\s]+:)[^@\s]+(@)/gi,
+    '$1[REDACTED]$2'
+  );
   return clean;
 }
 
