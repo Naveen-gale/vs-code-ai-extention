@@ -1,0 +1,127 @@
+'use strict';
+
+/**
+ * Lightweight Local Intent Router for Laven Unified Chat.
+ * Zero extra LLM API calls: deterministically separates normal conversational Q&A,
+ * workspace Coding Agent requests, and genuinely ambiguous prompts requiring short clarification.
+ */
+
+const IntentRoute = Object.freeze({
+  CHAT: 'chat',
+  AGENT: 'agent',
+  CLARIFY: 'clarify'
+});
+
+const CONVERSATIONAL_PREFIX = /^\s*(what\s+is|what\s+are|what's|explain|how\s+does|how\s+do|how\s+to|why\s+does|why\s+is|show\s+me\s+(?:an?\s+)?example|give\s+me\s+(?:an?\s+)?example|example\s+of|difference\s+between|compare|define|describe|tell\s+me\s+about|write\s+(?:a|an)\s+(?:simple\s+)?(?:function|snippet|example|program)\b)/i;
+
+const WORKSPACE_NOUN_RX = /\b(my\s+project|this\s+project|the\s+project|our\s+project|my\s+app|existing\s+application|my\s+application|my\s+website|my\s+site|my\s+codebase|the\s+codebase|this\s+repo|my\s+repo|repository|workspace|directory|folder|package\.json|source\s+files?|all\s+files)\b/i;
+
+const FILE_EXT_RX = /\b[\w./-]+\.(?:js|jsx|ts|tsx|py|html|css|scss|json|md|java|go|rs|cpp|c|cs|php|rb)\b/i;
+
+const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|fix\s+bugs?|debug|diagnose|refactor|implement|build|create|modify|edit|update|patch|add\s+feature|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
+
+const AMBIGUOUS_SHORT_RX = /^\s*(?:fix\s+(?:this|it|bugs?)|improve\s+(?:this|it)|refactor\s+(?:this|it)|update\s+(?:this|it)|make\s+it\s+responsive|run\s+it|build\s+(?:a|an)\s+\w+(?:\s+\w+)?|add\s+\w+(?:\s+\w+)?)\s*[.!?]?\s*$/i;
+
+/**
+ * Determine whether a message should run in normal Chat, Coding Agent, or ask 1 clarification.
+ * @param {string} text
+ * @param {object} [options]
+ * @param {string|null} [options.pendingClarificationGoal]
+ * @param {boolean} [options.hasWorkspace]
+ * @returns {{ route: 'chat'|'agent'|'clarify', reason: string, effectiveGoal: string, clarificationQuestion?: string }}
+ */
+function classifyIntent(text, options = {}) {
+  const raw = String(text || '').trim();
+  const lower = raw.toLowerCase();
+
+  // Handle reply to a previous clarification prompt
+  if (options.pendingClarificationGoal) {
+    const wantsChat = /\b(just\s+explain|explain\s+only|example\s+only|chat\s+only|in\s+chat|don'?t\s+(?:edit|modify|touch)|conceptual)\b/i.test(lower);
+    const wantsAgent = /\b(workspace|project|files?|apply|edit|modify|yes|please\s+do|go\s+ahead|run\s+in\s+project|fix\s+files)\b/i.test(lower);
+    if (wantsChat && !wantsAgent) {
+      return {
+        route: IntentRoute.CHAT,
+        reason: 'Follow-up clarified conversational chat',
+        effectiveGoal: `${options.pendingClarificationGoal} (${raw})`
+      };
+    }
+    if (wantsAgent) {
+      return {
+        route: IntentRoute.AGENT,
+        reason: 'Follow-up confirmed workspace coding task',
+        effectiveGoal: `${options.pendingClarificationGoal} — ${raw}`
+      };
+    }
+  }
+
+  // 1. Explicit code-execution or workspace action requests
+  const hasWorkspaceRef = WORKSPACE_NOUN_RX.test(raw);
+  const hasFileRef = FILE_EXT_RX.test(raw);
+  const hasAgentVerb = AGENT_ACTION_VERBS_RX.test(raw);
+
+  // Explicit run project / tests / diagnose errors is always an Agent task
+  if (/\b(run\s+(?:my\s+|the\s+)?(?:project|app|tests?|test\s+suite|build|npm\s+test)|diagnose\s+errors?)\b/i.test(raw)) {
+    return {
+      route: IntentRoute.AGENT,
+      reason: 'Workspace command execution / diagnostic request',
+      effectiveGoal: raw
+    };
+  }
+
+  // Conversational Q&A with pasted code or general programming question (no workspace modification requested)
+  const hasCodeFence = raw.includes('```');
+  if (CONVERSATIONAL_PREFIX.test(raw) && !hasWorkspaceRef) {
+    return {
+      route: IntentRoute.CHAT,
+      reason: 'Conversational question or code explanation',
+      effectiveGoal: raw
+    };
+  }
+
+  if (hasCodeFence && /\b(explain|what\s+does|what\s+is|why)\b/i.test(raw) && !hasWorkspaceRef) {
+    return {
+      route: IntentRoute.CHAT,
+      reason: 'Pasted code snippet explanation request',
+      effectiveGoal: raw
+    };
+  }
+
+  // Requests explicitly targeting project, existing app, website, codebase, or workspace files
+  if ((hasWorkspaceRef && hasAgentVerb) || (hasFileRef && hasAgentVerb) || /\b(?:my\s+code|my\s+website|existing\s+application|my\s+project)\b/i.test(raw)) {
+    return {
+      route: IntentRoute.AGENT,
+      reason: 'Workspace investigation, editing, or verification task',
+      effectiveGoal: raw
+    };
+  }
+
+  // Ambiguous short action prompts that could mean either quick Chat example or workspace edit
+  if (AMBIGUOUS_SHORT_RX.test(raw) && !hasCodeFence && !hasWorkspaceRef) {
+    return {
+      route: IntentRoute.CLARIFY,
+      reason: 'Ambiguous short request without explicit workspace vs chat scope',
+      effectiveGoal: raw,
+      clarificationQuestion: 'Would you like me to investigate and update files in your workspace, or just show an example in Chat?'
+    };
+  }
+
+  // Remaining agent action phrases with concrete multi-file or fix/review target -> clarify if no workspace mention, else chat
+  if (hasAgentVerb && !hasWorkspaceRef && !hasFileRef && options.hasWorkspace && /\b(bugs?|project|files?|app|tests?|codebase)\b/i.test(raw)) {
+    return {
+      route: IntentRoute.AGENT,
+      reason: 'Explicit project bugfix/test task',
+      effectiveGoal: raw
+    };
+  }
+
+  return {
+    route: IntentRoute.CHAT,
+    reason: 'Default conversational chat request',
+    effectiveGoal: raw
+  };
+}
+
+module.exports = {
+  IntentRoute,
+  classifyIntent
+};

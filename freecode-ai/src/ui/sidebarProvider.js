@@ -18,6 +18,7 @@ class FreeCodeSidebarProvider {
   constructor(extensionUri, dependencies = {}) {
     this.extensionUri = extensionUri;
     this.chatController = dependencies.chatController;
+    this.agentController = dependencies.agentController || null;
     this.secretManager = dependencies.secretManager;
     this.usageTracker = dependencies.usageTracker;
     this.providerManager = dependencies.providerManager;
@@ -33,6 +34,7 @@ class FreeCodeSidebarProvider {
     this.chatProvider = new ChatProvider({
       extensionUri: this.extensionUri,
       chatController: this.chatController,
+      agentController: this.agentController,
       secretManager: this.secretManager,
       usageTracker: this.usageTracker,
       providerManager: this.providerManager,
