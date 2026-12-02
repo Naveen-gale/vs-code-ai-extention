@@ -10,13 +10,10 @@
  *  3. Ambiguous prompts trigger 1 short clarification question before editing/running.
  *  4. Only Chat, History, Providers, Usage tabs exist (no separate Agent tab or second input).
  *  5. Internal agent steps/roles are never streamed as separate chat messages.
- *  6. File modification approval card (diffPreview + Approve/Reject) appears inside Chat only.
- *  7. Rejected file modification touches zero workspace files on disk.
- *  8. Approved file modification writes only inside workspace with valid diff applied.
- *  9. Terminal command approval card appears before running; destructive/sensitive commands are flagged.
- * 10. Denied terminal command executes zero shell processes and cannot claim COMPLETED.
- * 11. Approved terminal command executes and marks COMPLETED only when verification passes.
- * 12. Failed verification triggers bounded repair -> fails honestly if tests stay failing.
+ *  6. Workspace requests are investigated read-only inside Chat.
+ *  7. Investigation reports inspected files without modifying files or running commands.
+ *  8. Explicit report saving remains sanitized.
+ *  9. Workspace investigation never runs tests or claims verification.
  * 13. planningCompleted stays separate from COMPLETED; plan-only stops honestly.
  * 14. Sanitized reports (.laven/agent-reports/) redact secrets; Q&A chat writes zero report files.
  * 15. History, Providers, Usage, SecretStorage keys, FreeLLMAPI routing & Inline Autocomplete remain intact.
@@ -356,8 +353,8 @@ async function test(name, fn) {
     }
   });
 
-  // 5. Rejected file edit modifies ZERO workspace files + internal progress not flooded into Chat
-  await test('TEST 5: Rejected file approval leaves disk untouched and avoids noisy intermediate Chat messages', async () => {
+  // 5. Chat workspace tasks complete investigation without reaching Stage 01 edit approval
+  await test('TEST 5: Chat investigation leaves files untouched and returns one concise response', async () => {
     const dir = makeTempProject();
     try {
       const originalMath = fs.readFileSync(path.join(dir, 'math.js'), 'utf8');
@@ -393,7 +390,7 @@ async function test(name, fn) {
         };
       });
 
-      // Automatically reject when file approval appears in Chat
+      // The Stage 02 Chat route must never request edit approval.
       let sawApprovalPrompt = false;
       stack.agentController.onDidChange((evt) => {
         if (evt.type === 'approvalRequired' && evt.approval && evt.approval.kind === 'file_edit') {
@@ -418,20 +415,22 @@ async function test(name, fn) {
         text: 'Find and fix bugs in my project'
       });
 
-      assert.strictEqual(sawApprovalPrompt, true);
+      assert.strictEqual(sawApprovalPrompt, false);
       assert.strictEqual(fs.readFileSync(path.join(dir, 'math.js'), 'utf8'), originalMath, 'Rejected edit must modify 0 files');
-      assert.strictEqual(stack.agentController.getActiveTask().status, AGENT_STATES.CANCELLED);
+      assert.strictEqual(stack.agentController.getActiveTask().status, AGENT_STATES.INVESTIGATION_COMPLETED);
+      assert.deepStrictEqual(stack.agentController.getActiveTask().executionSummary.filesModified, []);
+      assert.deepStrictEqual(stack.agentController.getActiveTask().executionSummary.commandsExecuted, []);
 
       const assistantBubbles = stack.posted.filter(m => m.type === 'messageAdded' && m.message.role === 'assistant');
       assert.strictEqual(assistantBubbles.length, 1, 'Must post only 1 concise final Chat summary instead of internal timeline spam');
-      assert.ok(assistantBubbles[0].message.content.includes('rejected'));
+      assert.ok(assistantBubbles[0].message.content.includes('implementation not performed'));
     } finally {
       cleanupTempDir(dir);
     }
   });
 
-  // 6. Approved edit + denied terminal command -> edit writes safely, terminal executes 0 commands, NOT COMPLETED
-  await test('TEST 6: Denied terminal approval executes 0 commands and cannot falsely mark COMPLETED', async () => {
+  // 6. Chat investigation does not present terminal approval or run commands
+  await test('TEST 6: Stage 02 investigation never requests terminal approval or executes commands', async () => {
     const dir = makeTempProject();
     try {
       let spawnInvoked = false;
@@ -506,18 +505,21 @@ async function test(name, fn) {
         text: 'Find and fix bugs in my project and run the tests'
       });
 
-      assert.strictEqual(sawTerminalPrompt, true);
+      assert.strictEqual(sawTerminalPrompt, false);
       assert.strictEqual(spawnInvoked, false, 'Denied command must execute 0 shell processes');
       const task = depsStack.agentController.getActiveTask();
-      assert.notStrictEqual(task.status, AGENT_STATES.COMPLETED, 'Denied verification must NOT mark COMPLETED');
+      assert.strictEqual(task.status, AGENT_STATES.INVESTIGATION_COMPLETED);
       assert.strictEqual(task.verificationSatisfied, false);
+      assert.strictEqual(task.executionCompleted, false);
+      assert.deepStrictEqual(task.executionSummary.commandsExecuted, []);
+      assert.strictEqual(fs.readFileSync(path.join(dir, 'math.js'), 'utf8').includes('return a - b;'), true);
     } finally {
       cleanupTempDir(dir);
     }
   });
 
-  // 7. Full end-to-end approved fix + approved real command execution (`node test.js`) -> COMPLETED
-  await test('TEST 7: Approved edit + approved command (Allow Once) passes real tests and reaches COMPLETED', async () => {
+  // 7. A request that implies implementation still stops after evidence gathering
+  await test('TEST 7: Chat reports the bug and defers implementation to a later stage', async () => {
     const dir = makeTempProject();
     try {
       let callNum = 0;
@@ -575,13 +577,16 @@ async function test(name, fn) {
       });
 
       const task = stack.agentController.getActiveTask();
-      assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
+      assert.strictEqual(task.status, AGENT_STATES.INVESTIGATION_COMPLETED);
       assert.strictEqual(task.planningCompleted, true);
-      assert.strictEqual(task.executionCompleted, true);
-      assert.strictEqual(task.verificationSatisfied, true);
-      assert.deepStrictEqual(task.executionSummary.filesModified, ['math.js']);
-      assert.ok(task.executionSummary.testResult && task.executionSummary.testResult.passed === true);
-      assert.ok(fs.readFileSync(path.join(dir, 'math.js'), 'utf8').includes('return a + b;'));
+      assert.strictEqual(task.investigationCompleted, true);
+      assert.strictEqual(task.executionCompleted, false);
+      assert.strictEqual(task.verificationSatisfied, false);
+      assert.deepStrictEqual(task.executionSummary.filesModified, []);
+      assert.deepStrictEqual(task.executionSummary.commandsExecuted, []);
+      assert.strictEqual(task.executionSummary.testResult, null);
+      assert.ok(fs.readFileSync(path.join(dir, 'math.js'), 'utf8').includes('return a - b;'));
+      assert.ok(task.finalMessage.includes('implementation not performed'));
 
       // Check SecretStorage API key survived untouched
       assert.strictEqual(
@@ -643,8 +648,8 @@ async function test(name, fn) {
     }
   });
 
-  // 9. Failing tests -> honest FAILED status + inline autocomplete sanity
-  await test('TEST 9: Failing verification reports FAILED honestly and inline completion remains intact', async () => {
+  // 9. Investigation does not imply tests ran, even when the request mentions diagnostics
+  await test('TEST 9: Diagnostics stay read-only and inline completion remains intact', async () => {
     const dir = makeTempProject();
     // Overwrite test.js so test ALWAYS fails even after edit
     fs.writeFileSync(path.join(dir, 'test.js'), 'console.error("FAILING ASSERTION"); process.exit(1);\n', 'utf8');
@@ -695,9 +700,11 @@ async function test(name, fn) {
       });
 
       const task = stack.agentController.getActiveTask();
-      assert.strictEqual(task.status, AGENT_STATES.FAILED, 'Failed tests must never claim COMPLETED');
+      assert.strictEqual(task.status, AGENT_STATES.INVESTIGATION_COMPLETED);
       assert.strictEqual(task.verificationSatisfied, false);
-      assert.ok(task.finalMessage.includes('Failed'), 'Final response must honestly state verification failed');
+      assert.strictEqual(task.executionSummary.testResult, null);
+      assert.deepStrictEqual(task.executionSummary.commandsExecuted, []);
+      assert.ok(task.finalMessage.includes('implementation not performed'));
 
       // The registered production inline provider still constructs cleanly.
       const inline = new LavenInlineCompletionProvider({

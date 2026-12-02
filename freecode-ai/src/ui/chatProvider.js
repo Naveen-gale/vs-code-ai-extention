@@ -714,12 +714,13 @@ class ChatProvider {
       type: 'status',
       status: 'thinking',
       isAgent: true,
-      message: 'Laven is working on your request...'
+      message: 'Laven is working...'
     });
 
     try {
       const task = await this.agentController.startTask(effectiveGoal || rawUserText, {
         workspaceRoot: options.workspaceRoot !== undefined ? options.workspaceRoot : this._getWorkspaceRoot(),
+        investigationOnly: options.planOnly !== true,
         planOnly: options.planOnly,
         saveReport: options.saveReport
       });
