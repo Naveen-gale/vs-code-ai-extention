@@ -10,6 +10,9 @@ const path = require('path');
 const { PROVIDERS, PROVIDER_METADATA } = require('../config/providers');
 const { ModelDiscovery } = require('../providers/modelDiscovery');
 const { FallbackManager } = require('../router/fallbackManager');
+const { classifyIntent, IntentRoute } = require('../agent/intentRouter');
+const { AGENT_STATES } = require('../agent/agentStates');
+const { ReportGenerator } = require('../agent/reportGenerator');
 
 class ChatProvider {
   /**
@@ -20,15 +23,18 @@ class ChatProvider {
    * @param {import('../usage/usageTracker').UsageTracker} options.usageTracker
    * @param {import('../providers/providerManager').ProviderManager} [options.providerManager]
    */
-  constructor({ extensionUri, chatController, secretManager, usageTracker, providerManager = null, quotaManager = null }) {
+  constructor({ extensionUri, chatController, agentController = null, secretManager, usageTracker, providerManager = null, quotaManager = null }) {
     this.extensionUri = extensionUri;
     this.chatController = chatController;
+    this.agentController = agentController;
     this.secretManager = secretManager;
     this.usageTracker = usageTracker;
     this.providerManager = providerManager;
     this.quotaManager = quotaManager;
     this.fallbackManager = new FallbackManager(providerManager, usageTracker);
     this._view = null;
+    this._agentSub = null;
+    this._pendingClarificationGoal = null;
   }
 
   /**
@@ -37,6 +43,39 @@ class ChatProvider {
    */
   attachWebview(webviewView) {
     this._view = webviewView;
+
+    if (this._agentSub && typeof this._agentSub.dispose === 'function') {
+      this._agentSub.dispose();
+      this._agentSub = null;
+    }
+    if (this.agentController && typeof this.agentController.onDidChange === 'function') {
+      this._agentSub = this.agentController.onDidChange((payload) => {
+        if (!payload) return;
+        if (payload.type === 'approvalRequired' && payload.approval) {
+          this.postMessage({
+            type: 'agentApprovalRequired',
+            approval: payload.approval
+          });
+          this.postMessage({
+            type: 'status',
+            status: 'thinking',
+            isAgent: true,
+            message: payload.approval.title || 'Waiting for your approval...'
+          });
+        } else if (payload.type === 'approvalCleared') {
+          this.postMessage({
+            type: 'agentApprovalCleared',
+            approvalId: payload.approvalId
+          });
+          this.postMessage({
+            type: 'status',
+            status: 'thinking',
+            isAgent: true,
+            message: 'Laven is working...'
+          });
+        }
+      });
+    }
 
     const webviewPath = path.join(this.extensionUri.fsPath, 'src', 'ui', 'webview');
     const mediaPath = path.join(this.extensionUri.fsPath, 'media');
@@ -86,17 +125,139 @@ class ChatProvider {
       case 'webviewReady':
         await this.sendInitialState();
         await this.sendProvidersList();
+        await this.sendChatHistory();
+        if (this.agentController) {
+          const activeTask = this.agentController.getActiveTask();
+          if (activeTask && activeTask.pendingApproval) {
+            this.postMessage({
+              type: 'agentApprovalRequired',
+              approval: activeTask.pendingApproval
+            });
+          }
+        }
         break;
 
+      case 'agentDecision':
+        if (this.agentController) {
+          try {
+            await this.agentController.submitApprovalDecision(message.approvalId, message.decision);
+          } catch (err) {
+            this.postMessage({ type: 'agentApprovalCleared' });
+            this.postMessage({ type: 'status', status: 'error', message: err.message });
+          }
+        }
+        break;
+
+      case 'stopAgentTask':
+      case 'cancelAgentTask':
+        if (this.agentController) {
+          try {
+            await this.agentController.cancelTask(message.taskId || null);
+          } catch (_) {}
+        }
+        this.postMessage({ type: 'agentApprovalCleared' });
+        this.postMessage({ type: 'status', status: 'ready' });
+        break;
+
+      case 'saveAgentReport':
+        if (this.agentController) {
+          try {
+            const saved = await this.agentController.saveTaskReports(message.taskId || null, this._getWorkspaceRoot());
+            this.postMessage({
+              type: 'reportSaved',
+              taskId: message.taskId || null,
+              files: saved.files,
+              reportPath: path.join(saved.directory, 'report.md')
+            });
+            vscode.window.showInformationMessage(`Laven: Saved report to .laven/agent-reports/report.md`);
+          } catch (err) {
+            vscode.window.showWarningMessage(`Laven: ${err.message}`);
+          }
+        }
+        break;
+
+      case 'openReportFile': {
+        const wsRoot = this._getWorkspaceRoot();
+        if (wsRoot && message.relativePath && vscode.workspace && vscode.window && vscode.window.showTextDocument) {
+          try {
+            const target = path.resolve(wsRoot, String(message.relativePath));
+            if (target.startsWith(path.resolve(wsRoot))) {
+              const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+              await vscode.window.showTextDocument(doc);
+            }
+          } catch (_) {}
+        }
+        break;
+      }
+
       case 'sendMessage':
-        await this.handleUserMessage(message.text);
+        await this.handleUserMessage(message.text, {
+          forceRoute: message.forceRoute,
+          planOnly: message.planOnly,
+          saveReport: message.saveReport
+        });
         break;
 
       case 'newChat':
       case 'clearChat':
+        this._pendingClarificationGoal = null;
+        if (this.agentController && this.agentController.hasBlockingActiveTask()) {
+          try { await this.agentController.cancelTask(); } catch (_) {}
+        }
         if (this.chatController) this.chatController.newChat();
+        this.postMessage({ type: 'agentApprovalCleared' });
         this.postMessage({ type: 'chatCleared' });
+        await this.sendChatHistory();
         break;
+
+      case 'getChatHistory':
+        await this.sendChatHistory();
+        break;
+
+      case 'loadSession': {
+        this._pendingClarificationGoal = null;
+        if (this.chatController && message.sessionId) {
+          const session = await this.chatController.loadSession(message.sessionId);
+          if (session) {
+            this.postMessage({
+              type: 'sessionLoaded',
+              session,
+              messages: this.chatController.getMessages()
+            });
+            await this.sendStateUpdate();
+            await this.sendChatHistory();
+          }
+        }
+        break;
+      }
+
+      case 'deleteSession': {
+        if (this.chatController && message.sessionId) {
+          const res = await this.chatController.deleteSession(message.sessionId);
+          await this.sendChatHistory();
+          if (res.wasActive) {
+            if (res.nextActiveId) {
+              this.postMessage({
+                type: 'sessionLoaded',
+                messages: this.chatController.getMessages()
+              });
+            } else {
+              this.postMessage({ type: 'chatCleared' });
+            }
+          }
+        }
+        break;
+      }
+
+      case 'clearAllHistory': {
+        this._pendingClarificationGoal = null;
+        if (this.chatController) {
+          await this.chatController.clearAllHistory();
+          this.postMessage({ type: 'chatCleared' });
+          await this.sendChatHistory();
+        }
+        break;
+      }
 
       case 'getProvidersList':
         await this.sendProvidersList();
@@ -297,8 +458,19 @@ class ChatProvider {
       state: {
         ...state,
         messages: this.chatController ? this.chatController.getMessages() : [],
-        models
+        models,
+        chatHistory: (this.chatController && typeof this.chatController.getHistorySummary === 'function')
+          ? this.chatController.getHistorySummary()
+          : []
       }
+    });
+  }
+
+  async sendChatHistory() {
+    if (!this.chatController || typeof this.chatController.getHistorySummary !== 'function') return;
+    this.postMessage({
+      type: 'chatHistoryUpdated',
+      history: this.chatController.getHistorySummary()
     });
   }
 
@@ -323,6 +495,18 @@ class ChatProvider {
       type: 'stateUpdated',
       state
     });
+  }
+
+  _getWorkspaceRoot() {
+    if (this.agentController && this.agentController.workspaceRoot) {
+      return this.agentController.workspaceRoot;
+    }
+    try {
+      if (vscode && vscode.workspace && Array.isArray(vscode.workspace.workspaceFolders) && vscode.workspace.workspaceFolders[0]) {
+        return vscode.workspace.workspaceFolders[0].uri.fsPath;
+      }
+    } catch (_) {}
+    return null;
   }
 
   async getModelsForProvider(providerId, customApiKey = null, customEndpoint = null) {
@@ -360,10 +544,56 @@ class ChatProvider {
       return;
     }
 
-    // 2. Set thinking status
+    // 2. Local zero-LLM intent routing between Chat, Coding Agent, and Clarification
+    if (this.agentController && retryDepth === 0 && trimmed.length > 0) {
+      const wsRoot = this._getWorkspaceRoot();
+      const decision = options.forceRoute
+        ? { route: options.forceRoute, effectiveGoal: trimmed }
+        : classifyIntent(trimmed, {
+          pendingClarificationGoal: this._pendingClarificationGoal,
+          hasWorkspace: Boolean(wsRoot)
+        });
+
+      if (decision.route === IntentRoute.CLARIFY) {
+        this._pendingClarificationGoal = trimmed;
+        if (this.chatController && typeof this.chatController.recordConversationMessage === 'function') {
+          await this.chatController.recordConversationMessage({
+            role: 'user',
+            content: trimmed
+          });
+          const clarifyMsg = await this.chatController.recordConversationMessage({
+            role: 'assistant',
+            content: decision.clarificationQuestion
+          });
+          this.postMessage({ type: 'messageAdded', message: clarifyMsg });
+          await this.sendChatHistory();
+        } else {
+          this.postMessage({
+            type: 'messageAdded',
+            message: { role: 'assistant', content: decision.clarificationQuestion }
+          });
+        }
+        this.postMessage({ type: 'status', status: 'ready' });
+        return;
+      }
+
+      this._pendingClarificationGoal = null;
+
+      if (decision.route === IntentRoute.AGENT) {
+        await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
+          workspaceRoot: wsRoot,
+          planOnly: options.planOnly,
+          saveReport: options.saveReport
+        });
+        return;
+      }
+    }
+
+    // 3. Set thinking status for normal Chat
     this.postMessage({
       type: 'status',
       status: 'thinking',
+      isAgent: false,
       message: 'Laven is analyzing & generating...'
     });
 
@@ -372,7 +602,7 @@ class ChatProvider {
         throw new Error('ChatController is not initialized.');
       }
 
-      // 3. Delegate to ChatController
+      // 4. Delegate to ChatController
       const streamingProvider = this.chatController.activeProvider === PROVIDERS.FREELLMAPI;
       const result = streamingProvider
         ? await this.chatController.sendMessageStream(text, (chunk, fullText) => {
@@ -383,12 +613,13 @@ class ChatProvider {
         })
         : await this.chatController.sendMessage(text);
 
-      // 4. Return assistant response
+      // 5. Return assistant response
       this.postMessage({
         type: 'messageAdded',
         message: result.assistantMessage
       });
 
+      await this.sendChatHistory();
       this.postMessage({ type: 'status', status: 'ready' });
     } catch (err) {
       const activeProv = this.chatController ? this.chatController.activeProvider : null;
@@ -449,6 +680,89 @@ class ChatProvider {
           });
         }
       }
+    }
+  }
+
+  async _handleAgentTaskInChat(rawUserText, effectiveGoal, options = {}) {
+    if (!this.agentController) return;
+
+    const currentTask = this.agentController.getActiveTask();
+    if (!this.agentController._isExecuting && currentTask && !currentTask.pendingApproval && currentTask.status === AGENT_STATES.WAITING_FOR_APPROVAL) {
+      try {
+        await this.agentController.cancelTask(currentTask.id);
+      } catch (_) {}
+    }
+
+    if (this.agentController.hasBlockingActiveTask()) {
+      const msg = 'Laven is already working on a task or waiting for your approval. Respond to the pending prompt or click Stop first.';
+      this.postMessage({
+        type: 'messageAdded',
+        message: { role: 'assistant', content: msg, error: false }
+      });
+      this.postMessage({ type: 'status', status: 'ready' });
+      return;
+    }
+
+    if (this.chatController && typeof this.chatController.recordConversationMessage === 'function') {
+      await this.chatController.recordConversationMessage({
+        role: 'user',
+        content: rawUserText
+      });
+    }
+
+    this.postMessage({
+      type: 'status',
+      status: 'thinking',
+      isAgent: true,
+      message: 'Laven is working on your request...'
+    });
+
+    try {
+      const task = await this.agentController.startTask(effectiveGoal || rawUserText, {
+        workspaceRoot: options.workspaceRoot !== undefined ? options.workspaceRoot : this._getWorkspaceRoot(),
+        planOnly: options.planOnly,
+        saveReport: options.saveReport
+      });
+
+      this.postMessage({ type: 'agentApprovalCleared' });
+
+      const finalContent = task.finalMessage || ReportGenerator.formatChatResponse(task);
+      const assistantPayload = {
+        role: 'assistant',
+        content: finalContent,
+        provider: task.provider,
+        model: task.model,
+        usage: task.usage && task.usage.requests > 0 ? task.usage : null,
+        error: task.status === AGENT_STATES.FAILED,
+        agentTaskId: task.id,
+        hasWorkspace: Boolean(task.workspaceRoot)
+      };
+
+      const savedMsg = (this.chatController && typeof this.chatController.recordConversationMessage === 'function')
+        ? await this.chatController.recordConversationMessage(assistantPayload)
+        : assistantPayload;
+
+      this.postMessage({
+        type: 'messageAdded',
+        message: savedMsg
+      });
+      await this.sendChatHistory();
+      this.postMessage({ type: 'status', status: 'ready' });
+    } catch (err) {
+      this.postMessage({ type: 'agentApprovalCleared' });
+      const errText = `⚠️ ${err.message || 'Unable to complete the request.'}`;
+      const errPayload = {
+        role: 'assistant',
+        content: errText,
+        error: true
+      };
+      const savedErr = (this.chatController && typeof this.chatController.recordConversationMessage === 'function')
+        ? await this.chatController.recordConversationMessage(errPayload)
+        : errPayload;
+
+      this.postMessage({ type: 'messageAdded', message: savedErr });
+      await this.sendChatHistory();
+      this.postMessage({ type: 'status', status: 'ready' });
     }
   }
 
