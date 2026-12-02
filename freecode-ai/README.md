@@ -325,8 +325,10 @@ Click `$(sparkle) Laven [Hybrid]...` in the bottom status bar to open the quick 
 ### Interactive AI Chat
 
 1. Click the **FreeCode AI / Laven icon** in the VS Code Activity Bar (left sidebar).
-2. Ask any programming question, request refactoring, or ask the AI to write unit tests.
+2. Ask programming questions as usual. Workspace requests such as "understand my project" or "find the login bug" are investigated through the same Chat composer.
 3. Switch models on the fly using the provider dropdown at the top of the chat panel.
+
+Workspace investigation is selective and read-only: Laven lists and searches relevant source files, then sends bounded, redacted excerpts to the configured provider for a summary. Ordinary programming questions do not trigger a workspace scan. Secret files, generated/dependency directories, binary files, and paths outside the active workspace are excluded. This stage does not edit files or run commands; when a request needs implementation, Chat reports that investigation is complete and implementation is a later-stage operation.
 
 ### Code Diagnostics & Error Explanations
 
@@ -391,6 +393,7 @@ The test runner will sequentially execute:
 5. `newProviders.test.js`: 11 provider adapters, live discovery, NVIDIA NIM, DeepSeek, Cloudflare.
 6. `autocomplete.test.js`: FIM formatting, overlap parsing, and token budgeting.
 7. `quotaAndInline.test.js`: 30 quota manager, hybrid routing, cache, and SecretStorage survival tests.
+8. `workspaceInvestigator.test.js`: Read-only listing, search, redaction, path safety, caching, cancellation, and Chat integration.
 
 ### Packaging the Extension (.vsix)
 
