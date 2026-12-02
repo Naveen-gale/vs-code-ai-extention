@@ -112,7 +112,7 @@ const { ProviderManager } = require('../src/providers/providerManager');
 const { UsageTracker } = require('../src/usage/usageTracker');
 const { SmartQuotaManager } = require('../src/quota/smartQuotaManager');
 const { PROVIDERS } = require('../src/config/providers');
-const { InlineCompletionProvider } = require('../src/autocomplete/inlineCompletionProvider');
+const { LavenInlineCompletionProvider } = require('../src/autocomplete/inlineProvider');
 
 class MockSecrets {
   constructor() { this.map = new Map(); }
@@ -644,7 +644,7 @@ async function test(name, fn) {
   });
 
   // 9. Failing tests -> honest FAILED status + inline autocomplete sanity
-  await test('TEST 9: Failing verification reports FAILED honestly and InlineCompletionProvider remains intact', async () => {
+  await test('TEST 9: Failing verification reports FAILED honestly and inline completion remains intact', async () => {
     const dir = makeTempProject();
     // Overwrite test.js so test ALWAYS fails even after edit
     fs.writeFileSync(path.join(dir, 'test.js'), 'console.error("FAILING ASSERTION"); process.exit(1);\n', 'utf8');
@@ -699,11 +699,11 @@ async function test(name, fn) {
       assert.strictEqual(task.verificationSatisfied, false);
       assert.ok(task.finalMessage.includes('Failed'), 'Final response must honestly state verification failed');
 
-      // InlineCompletionProvider still constructs cleanly
-      const inline = new InlineCompletionProvider({
+      // The registered production inline provider still constructs cleanly.
+      const inline = new LavenInlineCompletionProvider({
         providerManager: stack.providerManager,
         secretManager: stack.secretManager,
-        usageTracker: stack.usageTracker
+        quotaManager: stack.quotaManager
       });
       assert.ok(typeof inline.provideInlineCompletionItems === 'function');
     } finally {
