@@ -1,12 +1,1488 @@
+'use strict';
+
+/**
+ * Agent Controller & Task Orchestrator for Laven (FreeCode AI).
+ *
+ * Runs sequentially in the extension backend behind the unified Chat interface:
+ * Planner -> Investigator -> Developer (patch prep + Chat approval) ->
+ * Tester (command + Chat approval) -> Reviewer -> Documentation.
+ *
+ * Safety & Product Rules:
+ * - Never executes unapproved workspace edits or shell commands.
+ * - Tracks `planningCompleted` separately from `COMPLETED` (verification required).
+ * - Never streams raw internal steps/roles as separate chat messages.
+ * - Preserves API keys, SecretStorage, FreeLLMAPI base URL, ModelRouter, and SmartQuotaManager.
+ */
+
+const { PROVIDERS, PROVIDER_METADATA } = require('../config/providers');
+const { getDefaultModelId } = require('../config/modelRegistry');
+const { ProviderFactory } = require('../providers/providerFactory');
+const { ModelRouter } = require('../router/modelRouter');
+const { FallbackManager } = require('../router/fallbackManager');
+const {
+  AGENT_STATES,
+  TERMINAL_STATES,
+  PAUSABLE_STATES,
+  isValidTransition,
+  validateTransition
+} = require('./agentStates');
+const { Planner } = require('./planner');
+const { AGENT_ROLES, RoleRegistry } = require('./roles/agentRoles');
+const { AgentToolRegistry } = require('./toolRegistry');
+const { PermissionManager } = require('./permissionManager');
+const { TaskPersistence, redactSecretsFromString } = require('./taskPersistence');
+const { ReportGenerator } = require('./reportGenerator');
+const { fileTools } = require('./tools/fileTools');
+const { testRunner } = require('./tools/testRunner');
+const { PromptBuilder } = require('../chat/promptBuilder');
+
+const RECOVERABLE_CATEGORIES = new Set([
+  'RATE_LIMIT',
+  'SERVER_ERROR',
+  'NETWORK_ERROR',
+  'TIMEOUT'
+]);
+
 class AgentController {
-  constructor(planner, tools) {
-    this.planner = planner;
-    this.tools = tools;
+  /**
+   * @param {object} [deps]
+   */
+  constructor(deps = {}) {
+    if (deps && (typeof deps.plan === 'function' || deps === Planner)) {
+      deps = {};
+    }
+
+    this.providerManager = deps.providerManager || null;
+    this.secretManager = deps.secretManager || null;
+    this.usageTracker = deps.usageTracker || null;
+    this.quotaManager = deps.quotaManager || null;
+    this.context = deps.context || null;
+    this.workspaceRoot = deps.workspaceRoot || null;
+    this._providerFactory = deps.providerFactory || ProviderFactory;
+    this._spawnFn = deps.spawnFn || null;
+
+    this.permissionManager = deps.permissionManager || new PermissionManager();
+    this.modelRouter = deps.modelRouter || new ModelRouter({
+      providerManager: this.providerManager,
+      secretManager: this.secretManager,
+      usageTracker: this.usageTracker
+    });
+    this.fallbackManager = deps.fallbackManager || new FallbackManager(this.providerManager, this.usageTracker);
+
+    this.persistence = deps.persistence || new TaskPersistence(this.context);
+    this.toolRegistry = deps.toolRegistry || AgentToolRegistry.createDefault({
+      permissionManager: this.permissionManager
+    });
+    this.roleRegistry = deps.roleRegistry || RoleRegistry.createDefault(Planner);
+
+    this._listeners = new Set();
+    this._activeTask = null;
+    this._isExecuting = false;
+    this._abortController = null;
+    this._abortReason = null; // 'pause' | 'cancel' | null
+    this._pendingApprovalWait = null; // { approvalId, resolve }
+    this._initialized = false;
   }
 
-  async runTask(userGoal) {
-    // Orchestrate task execution
+  initialize() {
+    if (this._initialized) {
+      return this.getSnapshot();
+    }
+    this._initialized = true;
+
+    const tasks = this.persistence.loadTasks();
+    const activeId = this.persistence.getActiveTaskId();
+    if (activeId) {
+      const found = tasks.find(t => t && t.id === activeId);
+      if (found) {
+        this._activeTask = found;
+      }
+    }
+    if (!this._activeTask && tasks.length > 0) {
+      const pausedOrWaiting = tasks.find(
+        t => t && (t.status === AGENT_STATES.PAUSED || t.status === AGENT_STATES.WAITING_FOR_APPROVAL)
+      );
+      if (pausedOrWaiting) {
+        this._activeTask = pausedOrWaiting;
+      }
+    }
+
+    return this.getSnapshot();
+  }
+
+  onDidChange(listener) {
+    if (typeof listener !== 'function') {
+      return { dispose: () => {} };
+    }
+    this._listeners.add(listener);
+    return {
+      dispose: () => {
+        this._listeners.delete(listener);
+      }
+    };
+  }
+
+  _emit(type, payload = {}) {
+    for (const listener of this._listeners) {
+      try {
+        listener({ type, ...payload });
+      } catch (_) {}
+    }
+  }
+
+  getActiveTask() {
+    if (!this._initialized) this.initialize();
+    return this._activeTask ? this._cloneSafe(this._activeTask) : null;
+  }
+
+  getTaskHistory() {
+    if (!this._initialized) this.initialize();
+    return this.persistence.loadTasks();
+  }
+
+  getSnapshot() {
+    if (!this._initialized) this.initialize();
+    return {
+      activeTask: this._activeTask ? this._cloneSafe(this._activeTask) : null,
+      history: this.persistence.loadTasks(),
+      roles: this.roleRegistry.list(),
+      stageCapabilities: this.toolRegistry.getStageCapabilities(),
+      isExecuting: this._isExecuting
+    };
+  }
+
+  _cloneSafe(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  _ensureTaskDefaults(task) {
+    if (!task || typeof task !== 'object') return task;
+    if (!task.executionSummary || typeof task.executionSummary !== 'object') {
+      task.executionSummary = {};
+    }
+    const defaults = {
+      summary: '',
+      changesSummary: [],
+      filesCreated: [],
+      filesModified: [],
+      filesDeleted: [],
+      proposedFiles: [],
+      commandsExecuted: [],
+      testResult: null,
+      limitations: [],
+      rejectionNote: null,
+      combinedDiff: '',
+      reportFiles: []
+    };
+    for (const [k, def] of Object.entries(defaults)) {
+      if (task.executionSummary[k] === undefined || task.executionSummary[k] === null) {
+        task.executionSummary[k] = Array.isArray(def) ? [] : def;
+      }
+    }
+    if (!Array.isArray(task.timeline)) task.timeline = [];
+    if (!task.usage || typeof task.usage !== 'object') {
+      task.usage = {
+        requests: 0,
+        successfulRequests: 0,
+        failedRequests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        isEstimated: false,
+        byProvider: {}
+      };
+    }
+    return task;
+  }
+
+  transitionTaskState(task, nextState) {
+    if (!task) {
+      throw new Error('Cannot transition null task.');
+    }
+    validateTransition(task.status, nextState);
+    task.status = nextState;
+    task.updatedAt = new Date().toISOString();
+    return task;
+  }
+
+  _appendEvent(task, { stage = null, role = null, eventType = 'info', message, details = null }) {
+    if (!Array.isArray(task.timeline)) {
+      task.timeline = [];
+    }
+    const evt = {
+      id: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      stage: stage || task.status,
+      role: role !== undefined ? role : task.activeRole,
+      eventType,
+      message: redactSecretsFromString(String(message || '')),
+      details: details ? redactSecretsFromString(String(details)) : null
+    };
+    task.timeline.push(evt);
+    task.updatedAt = evt.timestamp;
+    this._emit('taskEvent', { task: this._cloneSafe(task), event: evt });
+    return evt;
+  }
+
+  async _saveAndBroadcast(task, eventType = 'taskUpdated') {
+    await this.persistence.saveTask(task, true);
+    this._activeTask = task;
+    this._emit(eventType, {
+      task: this._cloneSafe(task),
+      history: this.persistence.loadTasks()
+    });
+    return this._cloneSafe(task);
+  }
+
+  hasBlockingActiveTask() {
+    if (this._isExecuting) return true;
+    if (!this._activeTask) return false;
+    return !TERMINAL_STATES.has(this._activeTask.status) && this._activeTask.status !== AGENT_STATES.IDLE;
+  }
+
+  async _resolveExecutionRoute(options = {}) {
+    if (!this.providerManager) {
+      const err = new Error('ProviderManager is not initialized.');
+      err.code = 'NO_PROVIDER_CONFIGURED';
+      throw err;
+    }
+
+    const excluded = options.excludedProviders || new Set();
+    let candidateId = options.preferredProviderId || await this.providerManager.getValidatedActiveProvider();
+
+    if (!candidateId) {
+      const configured = await this.providerManager.getConfiguredProviders();
+      candidateId = configured.find(id => !excluded.has(id)) || null;
+    }
+
+    if (!candidateId) {
+      const err = new Error('No AI provider configured. Open the Providers tab to configure one before running tasks.');
+      err.code = 'NO_PROVIDER_CONFIGURED';
+      throw err;
+    }
+
+    const completionMode = this.quotaManager && typeof this.quotaManager.getCompletionMode === 'function'
+      ? this.quotaManager.getCompletionMode()
+      : 'hybrid';
+
+    if (completionMode === 'local' && candidateId !== PROVIDERS.OLLAMA) {
+      const ollamaConfigured = await this.providerManager.isProviderConfigured(PROVIDERS.OLLAMA);
+      if (ollamaConfigured && !excluded.has(PROVIDERS.OLLAMA)) {
+        candidateId = PROVIDERS.OLLAMA;
+      } else {
+        const err = new Error(
+          'Local-only mode is enabled, blocking cloud AI requests. Switch to Hybrid/Cloud mode or configure local Ollama.'
+        );
+        err.code = 'QUOTA_OR_MODE_BLOCKED';
+        err.classification = { category: 'QUOTA_EXHAUSTED' };
+        throw err;
+      }
+    }
+
+    if (this.quotaManager && typeof this.quotaManager.getConfig === 'function') {
+      if (typeof this.quotaManager._checkDailyReset === 'function') {
+        this.quotaManager._checkDailyReset();
+      }
+      const dailyBudget = this.quotaManager.getConfig('dailyRequestBudget', 500);
+      if (this.quotaManager.stats && this.quotaManager.stats.dailyRequestsCount >= dailyBudget) {
+        const err = new Error(`Daily request budget reached (${this.quotaManager.stats.dailyRequestsCount}/${dailyBudget}).`);
+        err.code = 'QUOTA_EXHAUSTED';
+        err.classification = { category: 'QUOTA_EXHAUSTED' };
+        throw err;
+      }
+    }
+
+    const isProviderCooling = (id) => {
+      const cd = this.usageTracker ? this.usageTracker.getCooldownInfo(id) : null;
+      if (cd && cd.active) return cd;
+      if (this.quotaManager && typeof this.quotaManager._getCircuitState === 'function') {
+        if (this.quotaManager._getCircuitState(id) === 'OPEN') {
+          return { active: true, remainingSeconds: 60, reason: 'Circuit breaker open' };
+        }
+      }
+      return null;
+    };
+
+    const cooldown = isProviderCooling(candidateId);
+    let fallbackReason = null;
+
+    if (cooldown || excluded.has(candidateId)) {
+      if (completionMode === 'local') {
+        const err = new Error(`Local provider Ollama is unavailable (${cooldown?.reason || 'cooling down'}).`);
+        err.code = 'QUOTA_EXHAUSTED';
+        err.classification = { category: 'RATE_LIMIT', retryAfterSeconds: cooldown?.remainingSeconds || 30 };
+        throw err;
+      }
+
+      const chain = this.fallbackManager ? await this.fallbackManager.getPriorityChain() : [];
+      const next = chain.find(item =>
+        item.id !== candidateId &&
+        !excluded.has(item.id) &&
+        !item.isCoolingDown &&
+        !isProviderCooling(item.id)
+      );
+
+      if (next) {
+        const prevName = (PROVIDER_METADATA[candidateId] || {}).name || candidateId;
+        fallbackReason = `${prevName} is unavailable (${cooldown ? cooldown.reason : 'failed'}); routed to priority #${next.priority} ${next.name}.`;
+        candidateId = next.id;
+      } else {
+        const err = new Error(
+          `Provider "${(PROVIDER_METADATA[candidateId] || {}).name || candidateId}" is cooling down (${cooldown?.remainingSeconds || 60}s remaining) and no eligible fallback provider is available.`
+        );
+        err.code = 'QUOTA_EXHAUSTED';
+        err.classification = { category: 'RATE_LIMIT', retryAfterSeconds: cooldown?.remainingSeconds || 60 };
+        throw err;
+      }
+    }
+
+    const meta = PROVIDER_METADATA[candidateId] || { name: candidateId, requiresApiKey: false };
+    let apiKey = null;
+    if (meta.requiresApiKey) {
+      if (!this.secretManager) {
+        const err = new Error('SecretManager is unavailable.');
+        err.code = 'MISSING_API_KEY';
+        throw err;
+      }
+      apiKey = await this.secretManager.getApiKey(candidateId);
+      if (!apiKey || !apiKey.trim()) {
+        const err = new Error(`API key for ${meta.name || candidateId} is not configured.`);
+        err.code = 'MISSING_API_KEY';
+        err.classification = { category: 'INVALID_API_KEY' };
+        throw err;
+      }
+    }
+
+    const cfg = await this.providerManager.getProviderConfiguration(candidateId);
+    let endpoint = cfg.endpoint || meta.defaultEndpoint || meta.baseUrl || null;
+    if (candidateId === PROVIDERS.FREELLMAPI && !endpoint) {
+      endpoint = 'http://127.0.0.1:31415/v1';
+    }
+
+    let routedModel = cfg.model || getDefaultModelId(candidateId) || meta.defaultModel;
+    let routingMode = cfg.selectionMode === 'manual' ? 'manual' : 'auto';
+    if (this.modelRouter && typeof this.modelRouter.route === 'function') {
+      const routeResult = await this.modelRouter.route({
+        taskType: 'agent',
+        providerId: candidateId,
+        model: routedModel
+      });
+      if (routeResult) {
+        routedModel = routeResult.model || routedModel;
+        routingMode = routeResult.mode || routingMode;
+      }
+    }
+
+    const providerInstance = this._providerFactory.create(candidateId, {
+      apiKey,
+      model: routedModel,
+      endpoint
+    });
+
+    return {
+      providerId: candidateId,
+      providerName: meta.name || candidateId,
+      model: routedModel,
+      routingMode,
+      endpoint,
+      providerInstance,
+      fallbackReason
+    };
+  }
+
+  _recordTaskUsageStart(task, providerId, estimatedTokens) {
+    if (!task.usage) {
+      task.usage = {
+        requests: 0,
+        successfulRequests: 0,
+        failedRequests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        isEstimated: true,
+        byProvider: {}
+      };
+    }
+    task.usage.requests += 1;
+    if (!task.usage.byProvider[providerId]) {
+      task.usage.byProvider[providerId] = {
+        requests: 0,
+        successfulRequests: 0,
+        failedRequests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        isEstimated: true
+      };
+    }
+    task.usage.byProvider[providerId].requests += 1;
+    task.usage.lastUpdated = new Date().toISOString();
+    task.usage.lastEstimatedPromptTokens = estimatedTokens || 0;
+  }
+
+  _recordTaskUsageSuccess(task, providerId, usage = {}) {
+    const pTok = usage.promptTokens || 0;
+    const cTok = usage.completionTokens || 0;
+    const tTok = usage.totalTokens || (pTok + cTok);
+    const isEst = Boolean(usage.isEstimated);
+
+    task.usage.successfulRequests += 1;
+    task.usage.promptTokens += pTok;
+    task.usage.completionTokens += cTok;
+    task.usage.totalTokens += tTok;
+    task.usage.isEstimated = task.usage.totalTokens === 0 ? true : isEst;
+
+    const pEntry = task.usage.byProvider[providerId];
+    if (pEntry) {
+      pEntry.successfulRequests += 1;
+      pEntry.promptTokens += pTok;
+      pEntry.completionTokens += cTok;
+      pEntry.totalTokens += tTok;
+      pEntry.isEstimated = isEst;
+    }
+  }
+
+  _recordTaskUsageFailure(task, providerId) {
+    task.usage.failedRequests += 1;
+    const pEntry = task.usage.byProvider[providerId];
+    if (pEntry) {
+      pEntry.failedRequests += 1;
+    }
+  }
+
+  /**
+   * Execute an AI role call sequentially with quota check, AbortController, and 1 bounded fallback on recoverable errors.
+   */
+  async _invokeRoleWithProvider(task, roleInstance, roleContext, options = {}) {
+    const excludedProviders = new Set();
+    let attempt = 0;
+    const maxAttempts = options.autoFallback === false ? 1 : 2;
+    const isInterrupted = () => (
+      this._abortReason === 'pause' ||
+      this._abortReason === 'cancel' ||
+      task.status === AGENT_STATES.PAUSED ||
+      task.status === AGENT_STATES.CANCELLED
+    );
+
+    while (attempt < maxAttempts) {
+      attempt += 1;
+      if (isInterrupted()) {
+        return { interrupted: true };
+      }
+
+      const route = await this._resolveExecutionRoute({
+        preferredProviderId: attempt === 1 ? options.providerId : null,
+        excludedProviders
+      });
+
+      if (isInterrupted()) {
+        return { interrupted: true };
+      }
+
+      task.provider = route.providerId;
+      task.providerName = route.providerName;
+      task.model = route.model;
+      task.routingMode = route.routingMode;
+      task.endpoint = route.endpoint || null;
+
+      if (route.fallbackReason) {
+        this._appendEvent(task, {
+          role: roleInstance.roleName,
+          eventType: 'fallback',
+          message: route.fallbackReason
+        });
+      }
+
+      this._abortController = new AbortController();
+      const estPromptTokens = PromptBuilder.estimateTokenCount(task.goal) + 120;
+      this._recordTaskUsageStart(task, route.providerId, estPromptTokens);
+      if (this.usageTracker) {
+        await this.usageTracker.recordRequestStart(route.providerId, route.model, {
+          estimatedTokens: estPromptTokens
+        });
+      }
+
+      if (isInterrupted()) {
+        return { interrupted: true };
+      }
+
+      try {
+        const result = await roleInstance.execute(roleContext, {
+          providerInstance: route.providerInstance,
+          model: route.model,
+          signal: this._abortController.signal
+        });
+
+        if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
+          this._recordTaskUsageSuccess(task, route.providerId, result.usage);
+          return { interrupted: true };
+        }
+        if (this._abortReason === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
+          return { interrupted: true };
+        }
+
+        if (this.quotaManager) {
+          await this.quotaManager.recordSuccess(route.providerId, route.model, result.usage);
+        } else if (this.usageTracker) {
+          await this.usageTracker.recordSuccess(route.providerId, route.model, result.usage);
+        }
+        if (this.providerManager) {
+          this.providerManager.setConnectionState(route.providerId, 'connected');
+        }
+        this._recordTaskUsageSuccess(task, route.providerId, result.usage);
+
+        return { interrupted: false, result, route };
+      } catch (err) {
+        if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED || this._abortReason === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
+          return { interrupted: true };
+        }
+
+        let classification = { category: 'UNKNOWN', retryAfterSeconds: null, message: err.message };
+        if (this.quotaManager) {
+          classification = await this.quotaManager.recordFailure(route.providerId, route.model, err, err.headers || null);
+        } else if (this.usageTracker) {
+          classification = await this.usageTracker.recordFailure(route.providerId, route.model, err, err.headers || null);
+        }
+        if (this.providerManager) {
+          this.providerManager.setConnectionState(route.providerId, 'error');
+        }
+        this._recordTaskUsageFailure(task, route.providerId);
+
+        excludedProviders.add(route.providerId);
+        err.classification = err.classification || classification;
+
+        const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category);
+        if (attempt < maxAttempts && isRecoverable && this.fallbackManager) {
+          const next = await this.fallbackManager.getNextProvider(route.providerId);
+          if (next && !excludedProviders.has(next.id)) {
+            this._appendEvent(task, {
+              role: roleInstance.roleName,
+              eventType: 'provider_retry',
+              message: `${route.providerName} failed (${classification.category}). Switching to priority fallback ${next.name}.`
+            });
+            continue;
+          }
+        }
+
+        if (classification.category === 'RATE_LIMIT' && this.quotaManager && typeof this.quotaManager.notifyRateLimitAndPromptSwitch === 'function') {
+          this.quotaManager.notifyRateLimitAndPromptSwitch(route.providerId, classification).catch(() => {});
+        }
+
+        throw err;
+      }
+    }
+    throw new Error('Exhausted provider execution attempts.');
+  }
+
+  /**
+   * Pause workflow at WAITING_FOR_APPROVAL until Chat UI submits Approve/Reject/Allow/Deny/Cancel.
+   */
+  async _requestApproval(task, approvalPayload) {
+    if (task.status !== AGENT_STATES.WAITING_FOR_APPROVAL) {
+      this.transitionTaskState(task, AGENT_STATES.WAITING_FOR_APPROVAL);
+    }
+    task.pendingApproval = approvalPayload;
+    this._appendEvent(task, {
+      stage: AGENT_STATES.WAITING_FOR_APPROVAL,
+      eventType: 'approval_required',
+      message: approvalPayload.title || 'Waiting for user approval.'
+    });
+
+    await this.persistence.saveTask(task, true);
+    this._activeTask = task;
+    this._emit('approvalRequired', {
+      task: this._cloneSafe(task),
+      approval: this._cloneSafe(approvalPayload),
+      history: this.persistence.loadTasks()
+    });
+
+    return await new Promise((resolve) => {
+      this._pendingApprovalWait = {
+        approvalId: approvalPayload.approvalId,
+        resolve
+      };
+    });
+  }
+
+  /**
+   * Called by ChatProvider when the user clicks Approve / Reject / Allow Once / Deny in Chat.
+   */
+  async submitApprovalDecision(approvalId, decision) {
+    if (!this._initialized) this.initialize();
+    const task = this._activeTask;
+    if (!task || !task.pendingApproval) {
+      const err = new Error('No pending approval request exists.');
+      err.code = 'NO_PENDING_APPROVAL';
+      throw err;
+    }
+
+    const pending = task.pendingApproval;
+    if (approvalId && pending.approvalId !== approvalId) {
+      const err = new Error('Approval request ID mismatch.');
+      err.code = 'APPROVAL_MISMATCH';
+      throw err;
+    }
+
+    if (pending.kind === 'file_edit') {
+      if (decision === 'approve') {
+        this.permissionManager.grantFileApproval(task.id, pending.patchId);
+      } else {
+        this.permissionManager.rejectFileApproval(task.id, pending.patchId);
+      }
+    } else if (pending.kind === 'terminal') {
+      const cmdDecision = (decision === 'allow_once' || decision === 'allow_task') ? decision : 'deny';
+      this.permissionManager.recordCommandDecision(task.id, pending.approvalId, pending.command, cmdDecision);
+    }
+
+    task.pendingApproval = null;
+    await this.persistence.saveTask(task, true);
+    this._emit('approvalCleared', {
+      task: this._cloneSafe(task),
+      approvalId: pending.approvalId,
+      decision
+    });
+
+    if (this._pendingApprovalWait && this._pendingApprovalWait.approvalId === pending.approvalId) {
+      const resolver = this._pendingApprovalWait.resolve;
+      this._pendingApprovalWait = null;
+      resolver({ decision, approval: pending });
+    }
+
+    return this._cloneSafe(task);
+  }
+
+  /**
+   * Create and run a Coding Agent task cleanly behind the Chat UI.
+   * @param {string} goal
+   * @param {object} [options]
+   */
+  async startTask(goal, options = {}) {
+    if (!this._initialized) this.initialize();
+
+    const trimmedGoal = redactSecretsFromString((goal || '').trim());
+    if (!trimmedGoal) {
+      const err = new Error('Please describe a task before starting Laven.');
+      err.code = 'EMPTY_TASK_GOAL';
+      throw err;
+    }
+
+    if (this.hasBlockingActiveTask()) {
+      const activeStatus = this._activeTask ? this._activeTask.status : 'RUNNING';
+      const err = new Error(
+        `A task is already active (${activeStatus}). Respond to the pending prompt or cancel it before starting another.`
+      );
+      err.code = 'DUPLICATE_TASK';
+      throw err;
+    }
+
+    this._isExecuting = true;
+    this._abortReason = null;
+
+    const effectiveWorkspaceRoot = options.workspaceRoot !== undefined ? options.workspaceRoot : this.workspaceRoot;
+    const now = new Date().toISOString();
+    const initialProviderId = options.providerId || (this.providerManager ? this.providerManager.getActiveProvider() : null);
+    let initialModel = null;
+    if (initialProviderId && this.providerManager) {
+      try {
+        const cfg = await this.providerManager.getProviderConfiguration(initialProviderId);
+        initialModel = cfg.selectionMode !== 'manual' && initialProviderId === PROVIDERS.FREELLMAPI
+          ? 'auto:smart'
+          : cfg.model;
+      } catch (_) {}
+    }
+
+    const task = {
+      id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      goal: trimmedGoal,
+      title: Planner.deriveTitle(trimmedGoal),
+      status: AGENT_STATES.IDLE,
+      pausedFromState: null,
+      activeRole: null,
+      planningCompleted: false,
+      executionCompleted: false,
+      verificationSatisfied: false,
+      workspaceRoot: effectiveWorkspaceRoot || null,
+      provider: initialProviderId || null,
+      providerName: initialProviderId ? ((PROVIDER_METADATA[initialProviderId] || {}).name || initialProviderId) : 'Unconfigured',
+      model: initialModel || null,
+      routingMode: 'auto',
+      endpoint: null,
+      plan: null,
+      pendingApproval: null,
+      executionSummary: {
+        summary: '',
+        changesSummary: [],
+        filesCreated: [],
+        filesModified: [],
+        filesDeleted: [],
+        proposedFiles: [],
+        commandsExecuted: [],
+        testResult: null,
+        limitations: [],
+        rejectionNote: null,
+        combinedDiff: '',
+        reportFiles: []
+      },
+      finalMessage: null,
+      error: null,
+      errorCategory: null,
+      timeline: [],
+      usage: {
+        requests: 0,
+        successfulRequests: 0,
+        failedRequests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        isEstimated: false,
+        byProvider: {}
+      },
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this._activeTask = task;
+
+    try {
+      this.transitionTaskState(task, AGENT_STATES.PLANNING);
+      task.activeRole = AGENT_ROLES.PLANNER;
+      this._appendEvent(task, {
+        stage: AGENT_STATES.PLANNING,
+        role: AGENT_ROLES.PLANNER,
+        eventType: 'understanding',
+        message: 'Understanding the task.'
+      });
+      await this._saveAndBroadcast(task);
+
+      return await this._executePipeline(task, {
+        ...options,
+        workspaceRoot: effectiveWorkspaceRoot
+      });
+    } finally {
+      this._isExecuting = false;
+      this._abortController = null;
+      this._pendingApprovalWait = null;
+    }
+  }
+
+  /**
+   * Core sequential backend orchestration pipeline:
+   * Planner -> Investigator -> (optional diagnostic run) -> Developer (+ File Approval) ->
+   * Tester (+ Terminal Approval) -> (bounded repair loop) -> Reviewer -> Documentation.
+   */
+  async _executePipeline(task, options = {}) {
+    this._ensureTaskDefaults(task);
+    const workspaceRoot = options.workspaceRoot !== undefined ? options.workspaceRoot : task.workspaceRoot;
+
+    // ------------------------------------------------------------------
+    // 1. PLANNER ROLE
+    // ------------------------------------------------------------------
+    if (!task.planningCompleted || !task.plan) {
+      const workspaceScan = workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null;
+      let planOutcome;
+      try {
+        planOutcome = await this._invokeRoleWithProvider(
+          task,
+          this.roleRegistry.get(AGENT_ROLES.PLANNER),
+          { goal: task.goal, workspaceScan },
+          options
+        );
+      } catch (err) {
+        return await this._failTask(task, err);
+      }
+
+      if (planOutcome.interrupted) {
+        return await this._saveAndBroadcast(task);
+      }
+
+      task.title = planOutcome.result.plan.title || task.title;
+      task.plan = planOutcome.result.plan;
+      task.planningCompleted = true;
+
+      this._appendEvent(task, {
+        stage: AGENT_STATES.PLANNING,
+        role: AGENT_ROLES.PLANNER,
+        eventType: 'identifying_work',
+        message: 'Plan prepared.',
+        details: `${task.plan.steps.length} planned step(s).`
+      });
+
+      // Stage 01 / Plan-only boundary OR missing workspace:
+      // Planning completion MUST NEVER be confused with overall task COMPLETED!
+      if (options.planOnly === true || !workspaceRoot) {
+        this.transitionTaskState(task, AGENT_STATES.WAITING_FOR_APPROVAL);
+        task.executionCompleted = false;
+        task.verificationSatisfied = false;
+        task.executionSummary.limitations.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
+        task.finalMessage = ReportGenerator.formatChatResponse(task);
+        this._appendEvent(task, {
+          stage: AGENT_STATES.WAITING_FOR_APPROVAL,
+          role: AGENT_ROLES.PLANNER,
+          eventType: 'waiting_for_approval',
+          message: 'Plan prepared. Workspace investigation and implementation are not yet completed.'
+        });
+        return await this._saveAndBroadcast(task);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. INVESTIGATOR ROLE (Bounded workspace reading, 0 extra LLM calls)
+    // ------------------------------------------------------------------
+    this.transitionTaskState(task, AGENT_STATES.INVESTIGATING);
+    task.activeRole = AGENT_ROLES.INVESTIGATOR;
+    this._appendEvent(task, {
+      stage: AGENT_STATES.INVESTIGATING,
+      role: AGENT_ROLES.INVESTIGATOR,
+      eventType: 'investigating',
+      message: 'Investigating workspace files.'
+    });
+    await this._saveAndBroadcast(task);
+
+    let investigation;
+    try {
+      investigation = await this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR).execute({
+        goal: task.goal,
+        plan: task.plan,
+        workspaceRoot
+      });
+    } catch (invErr) {
+      return await this._failTask(task, invErr);
+    }
+
+    if (task.status === AGENT_STATES.PAUSED || task.status === AGENT_STATES.CANCELLED) {
+      return await this._saveAndBroadcast(task);
+    }
+
+    let testResult = null;
+    let editsRejected = false;
+    let lastFailureOutput = null;
+    let devFindings = [];
+    let latestPatchSet = null;
+    let suggestedCommand = task.plan.suggestedCommand || null;
+
+    // Helper for running an approved terminal command safely
+    const runApprovalGatedCommand = async (cmd) => {
+      if (!cmd) return null;
+      const approvalId = `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const check = this.permissionManager.requiresCommandApproval(task.id, cmd, approvalId);
+
+      if (check.required) {
+        const { decision } = await this._requestApproval(task, {
+          approvalId,
+          taskId: task.id,
+          kind: 'terminal',
+          title: 'Laven wants to run this command:',
+          command: cmd,
+          isDestructive: check.info.isDestructive,
+          isSensitive: check.info.isSensitive,
+          warnings: check.info.warnings
+        });
+
+        if (decision === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
+          return { interrupted: true, cancelled: true };
+        }
+        if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
+          return { interrupted: true, paused: true };
+        }
+        if (decision !== 'allow_once' && decision !== 'allow_task') {
+          return {
+            executed: false,
+            denied: true,
+            passed: false,
+            command: cmd,
+            summaryText: `Permission to run "${cmd}" was denied.`
+          };
+        }
+      }
+
+      // Assert permission token & execute command
+      this.permissionManager.assertCommandApproval(task.id, approvalId, cmd);
+      this.transitionTaskState(task, AGENT_STATES.EXECUTING);
+      task.activeRole = AGENT_ROLES.TESTER;
+      this._appendEvent(task, {
+        stage: AGENT_STATES.EXECUTING,
+        role: AGENT_ROLES.TESTER,
+        eventType: 'executing',
+        message: `Executing command: ${cmd}`
+      });
+      await this._saveAndBroadcast(task);
+
+      this._abortController = new AbortController();
+      const execOutcome = await this.toolRegistry.executeTool(
+        'runCommand',
+        { workspaceRoot, command: cmd, spawnFn: this._spawnFn },
+        { approvalGranted: true, signal: this._abortController.signal }
+      );
+
+      this.transitionTaskState(task, AGENT_STATES.TESTING);
+      await this._saveAndBroadcast(task);
+
+      if (execOutcome.cancelled || this._abortReason === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
+        return { interrupted: true, cancelled: true };
+      }
+
+      const parsedSummary = testRunner.parseTestSummary(cmd, execOutcome);
+      task.executionSummary.commandsExecuted.push({
+        command: cmd,
+        exitCode: execOutcome.exitCode
+      });
+      return parsedSummary;
+    };
+
+    // ------------------------------------------------------------------
+    // 3. INITIAL DIAGNOSTIC RUN (if user asked to run project/tests first)
+    // ------------------------------------------------------------------
+    const diagnosticCmd = suggestedCommand || (investigation.testDiscovery && investigation.testDiscovery.command);
+    if (task.plan.runTestsFirst && diagnosticCmd) {
+      testResult = await runApprovalGatedCommand(diagnosticCmd);
+      if (testResult && testResult.interrupted) {
+        return await this._saveAndBroadcast(task);
+      }
+      task.executionSummary.testResult = testResult;
+      if (testResult && testResult.executed && !testResult.passed) {
+        lastFailureOutput = testResult.output;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. DEVELOPER ROLE + FILE MODIFICATION APPROVAL GATE
+    // ------------------------------------------------------------------
+    const needsDeveloperPass = Boolean(
+      task.plan.shouldModify ||
+      (testResult && testResult.executed && !testResult.passed)
+    );
+
+    const runDeveloperAndApproveEdits = async () => {
+      if (task.status !== AGENT_STATES.EDITING) {
+        this.transitionTaskState(task, AGENT_STATES.EDITING);
+      }
+      task.activeRole = AGENT_ROLES.DEVELOPER;
+      this._appendEvent(task, {
+        stage: AGENT_STATES.EDITING,
+        role: AGENT_ROLES.DEVELOPER,
+        eventType: 'preparing_patch',
+        message: 'Preparing proposed code changes.'
+      });
+      await this._saveAndBroadcast(task);
+
+      // Re-read inspected files in case prior step changed anything
+      const refreshedInvestigation = await this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR).execute({
+        goal: task.goal,
+        plan: task.plan,
+        workspaceRoot
+      });
+
+      const devOutcome = await this._invokeRoleWithProvider(
+        task,
+        this.roleRegistry.get(AGENT_ROLES.DEVELOPER),
+        {
+          goal: task.goal,
+          plan: task.plan,
+          workspaceRoot,
+          investigation: refreshedInvestigation,
+          lastFailureOutput
+        },
+        options
+      );
+
+      if (devOutcome.interrupted) {
+        return { interrupted: true };
+      }
+
+      const devData = devOutcome.result;
+      if (devData.summary) {
+        task.executionSummary.summary = devData.summary;
+      }
+      if (Array.isArray(devData.findings) && devData.findings.length > 0) {
+        devFindings.push(...devData.findings);
+        task.executionSummary.changesSummary.push(...devData.findings);
+      }
+      if (devData.suggestedCommand) {
+        suggestedCommand = devData.suggestedCommand;
+      }
+
+      const patchSet = devData.patchSet;
+      if (!patchSet || patchSet.fileCount === 0) {
+        return { interrupted: false, applied: false, rejected: false };
+      }
+
+      latestPatchSet = patchSet;
+      task.executionSummary.proposedFiles = patchSet.files.map(f => f.filePath);
+      task.executionSummary.combinedDiff = patchSet.combinedDiff;
+
+      const approvalId = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const { decision } = await this._requestApproval(task, {
+        approvalId,
+        taskId: task.id,
+        kind: 'file_edit',
+        title: `Laven wants to modify ${patchSet.fileCount} file${patchSet.fileCount === 1 ? '' : 's'}.`,
+        fileCount: patchSet.fileCount,
+        files: patchSet.files.map(f => ({
+          filePath: f.filePath,
+          action: f.action,
+          linesAdded: f.linesAdded,
+          linesRemoved: f.linesRemoved,
+          reason: f.reason
+        })),
+        diffPreview: patchSet.combinedDiff,
+        patchId: patchSet.patchId
+      });
+
+      if (decision === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
+        return { interrupted: true, cancelled: true };
+      }
+      if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
+        return { interrupted: true, paused: true };
+      }
+
+      if (decision !== 'approve') {
+        // User rejected file modification -> NEVER touch disk
+        editsRejected = true;
+        task.executionSummary.rejectionNote = 'No files were modified because the proposed changes were rejected.';
+        return { interrupted: false, applied: false, rejected: true };
+      }
+
+      // Apply approved patch batch through PermissionManager + ToolRegistry
+      this.permissionManager.assertFileApproval(task.id, patchSet.patchId);
+      this.transitionTaskState(task, AGENT_STATES.EDITING);
+      const applyResult = await this.toolRegistry.executeTool(
+        'applyPatch',
+        { workspaceRoot, patchSet },
+        { approvalGranted: true }
+      );
+
+      task.executionSummary.filesCreated.push(...applyResult.filesCreated);
+      task.executionSummary.filesModified.push(...applyResult.filesModified);
+      task.executionSummary.filesDeleted.push(...applyResult.filesDeleted);
+      if (devData.summary) {
+        task.executionSummary.changesSummary.push(devData.summary);
+      }
+
+      return { interrupted: false, applied: true, rejected: false };
+    };
+
+    if (needsDeveloperPass && (!testResult || !testResult.passed || task.plan.shouldModify)) {
+      let devStatus;
+      try {
+        devStatus = await runDeveloperAndApproveEdits();
+      } catch (devErr) {
+        return await this._failTask(task, devErr);
+      }
+
+      if (devStatus.interrupted) {
+        return await this._saveAndBroadcast(task);
+      }
+
+      if (editsRejected) {
+        // Rejected edits -> honestly conclude CANCELLED without modifying any files
+        this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+        task.activeRole = null;
+        task.executionCompleted = false;
+        task.verificationSatisfied = false;
+        task.finalMessage = ReportGenerator.formatChatResponse(task);
+        this.permissionManager.clearTask(task.id);
+        return await this._saveAndBroadcast(task);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 5. TESTER ROLE + TERMINAL VERIFICATION APPROVAL GATE
+    // ------------------------------------------------------------------
+    const hasAppliedEdits = task.executionSummary.filesModified.length > 0 ||
+      task.executionSummary.filesCreated.length > 0 ||
+      task.executionSummary.filesDeleted.length > 0;
+
+    const testerCheck = await this.roleRegistry.get(AGENT_ROLES.TESTER).execute({
+      workspaceRoot,
+      explicitCommand: suggestedCommand
+    });
+
+    const shouldRunVerification = Boolean(
+      testerCheck.recommendedCommand &&
+      (task.plan.shouldRunTests || hasAppliedEdits || /\b(test|run|diagnose|verify)\b/i.test(task.goal)) &&
+      (!testResult || hasAppliedEdits)
+    );
+
+    if (shouldRunVerification) {
+      testResult = await runApprovalGatedCommand(testerCheck.recommendedCommand);
+      if (testResult && testResult.interrupted) {
+        return await this._saveAndBroadcast(task);
+      }
+      task.executionSummary.testResult = testResult;
+
+      // Single bounded repair attempt if tests ran and failed and repairs are enabled
+      if (testResult && testResult.executed && !testResult.passed && options.allowRepair !== false) {
+        lastFailureOutput = testResult.output;
+        let repairStatus;
+        try {
+          repairStatus = await runDeveloperAndApproveEdits();
+        } catch (repErr) {
+          return await this._failTask(task, repErr);
+        }
+        if (repairStatus.interrupted) {
+          return await this._saveAndBroadcast(task);
+        }
+        if (!editsRejected && repairStatus.applied && testerCheck.recommendedCommand) {
+          testResult = await runApprovalGatedCommand(testerCheck.recommendedCommand);
+          if (testResult && testResult.interrupted) {
+            return await this._saveAndBroadcast(task);
+          }
+          task.executionSummary.testResult = testResult;
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 6. REVIEWER + DOCUMENTATION ROLES (Verification Satisfaction Gate)
+    // ------------------------------------------------------------------
+    if (task.status !== AGENT_STATES.REVIEWING) {
+      this.transitionTaskState(task, AGENT_STATES.REVIEWING);
+    }
+    task.activeRole = AGENT_ROLES.REVIEWER;
+    await this._saveAndBroadcast(task);
+
+    const reviewOutcome = await this.roleRegistry.get(AGENT_ROLES.REVIEWER).execute({
+      goal: task.goal,
+      plan: task.plan,
+      filesModified: task.executionSummary.filesModified,
+      filesCreated: task.executionSummary.filesCreated,
+      filesDeleted: task.executionSummary.filesDeleted,
+      testResult: task.executionSummary.testResult,
+      editsRejected,
+      findings: devFindings
+    });
+
+    task.executionCompleted = Boolean(reviewOutcome.executionCompleted);
+    task.verificationSatisfied = Boolean(reviewOutcome.verificationSatisfied);
+    task.executionSummary.limitations = reviewOutcome.limitations || [];
+
+    if (!task.executionSummary.summary && task.plan) {
+      task.executionSummary.summary = task.plan.summary;
+    }
+
+    if (editsRejected || (testResult && testResult.denied && /\b(run|test|diagnose)\b/i.test(task.goal))) {
+      this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+    } else if (task.executionCompleted && task.verificationSatisfied) {
+      this.transitionTaskState(task, AGENT_STATES.COMPLETED);
+    } else {
+      if (!task.error) {
+        task.error = task.executionSummary.limitations[0] || 'Verification requirements were not satisfied.';
+      }
+      this.transitionTaskState(task, AGENT_STATES.FAILED);
+    }
+
+    if (options.saveReport === true && workspaceRoot && (task.executionSummary.filesModified.length > 0 || task.executionSummary.filesCreated.length > 0 || task.executionSummary.testResult)) {
+      try {
+        await ReportGenerator.saveReports({ workspaceRoot, task });
+      } catch (_) {}
+    }
+
+    task.activeRole = null;
+    task.finalMessage = ReportGenerator.formatChatResponse(task);
+    this.permissionManager.clearTask(task.id);
+
+    this._appendEvent(task, {
+      stage: task.status,
+      role: null,
+      eventType: task.status === AGENT_STATES.COMPLETED ? 'completed' : 'finished',
+      message: task.status === AGENT_STATES.COMPLETED ? 'Task completed.' : `Task finished with status ${task.status}.`
+    });
+
+    return await this._saveAndBroadcast(task);
+  }
+
+  async _failTask(task, err, classification = null) {
+    const cls = classification || err.classification || {};
+    const category = cls.category || err.code || 'PROVIDER_ERROR';
+    const message = redactSecretsFromString(err.message || 'Task execution failed.');
+
+    if (task.status !== AGENT_STATES.FAILED && isValidTransition(task.status, AGENT_STATES.FAILED)) {
+      this.transitionTaskState(task, AGENT_STATES.FAILED);
+    } else if (task.status !== AGENT_STATES.FAILED) {
+      task.status = AGENT_STATES.FAILED;
+    }
+
+    task.activeRole = null;
+    task.pendingApproval = null;
+    task.verificationSatisfied = false;
+    task.error = message;
+    task.errorCategory = category;
+    task.finalMessage = ReportGenerator.formatChatResponse(task);
+    this.permissionManager.clearTask(task.id);
+
+    this._appendEvent(task, {
+      stage: AGENT_STATES.FAILED,
+      role: null,
+      eventType: 'error',
+      message: `Reporting error: ${message}`,
+      details: `Category: ${category}`
+    });
+
+    return await this._saveAndBroadcast(task);
+  }
+
+  async pauseTask(taskId = null) {
+    const task = this._resolveTargetTask(taskId);
+    if (!task) {
+      const err = new Error('No task available to pause.');
+      err.code = 'TASK_NOT_FOUND';
+      throw err;
+    }
+    if (!PAUSABLE_STATES.has(task.status)) {
+      validateTransition(task.status, AGENT_STATES.PAUSED);
+    }
+
+    const fromState = task.status;
+    this._abortReason = 'pause';
+    this.transitionTaskState(task, AGENT_STATES.PAUSED);
+    task.pausedFromState = fromState;
+    task.pendingApproval = null;
+
+    if (this._abortController) {
+      try {
+        this._abortController.abort();
+      } catch (_) {}
+    }
+
+    if (this._pendingApprovalWait) {
+      const resolver = this._pendingApprovalWait.resolve;
+      this._pendingApprovalWait = null;
+      resolver({ decision: 'pause' });
+    }
+
+    this._appendEvent(task, {
+      stage: AGENT_STATES.PAUSED,
+      role: task.activeRole,
+      eventType: 'paused',
+      message: `Task paused during ${fromState}.`
+    });
+
+    return await this._saveAndBroadcast(task);
+  }
+
+  async resumeTask(taskId = null, options = {}) {
+    if (!this._initialized) this.initialize();
+
+    const task = this._resolveTargetTask(taskId);
+    if (!task) {
+      const err = new Error('No paused task found to resume.');
+      err.code = 'TASK_NOT_FOUND';
+      throw err;
+    }
+
+    if (task.status !== AGENT_STATES.PAUSED) {
+      const err = new Error(`Cannot resume task in state "${task.status}". Task must be PAUSED.`);
+      err.code = 'INVALID_STATE_TRANSITION';
+      throw err;
+    }
+
+    if (this._isExecuting) {
+      const err = new Error('Another agent task execution is currently running.');
+      err.code = 'DUPLICATE_TASK';
+      throw err;
+    }
+
+    const targetState = task.pausedFromState || AGENT_STATES.PLANNING;
+    validateTransition(AGENT_STATES.PAUSED, targetState);
+
+    this._abortReason = null;
+    this.transitionTaskState(task, targetState);
+    task.pausedFromState = null;
+
+    this._appendEvent(task, {
+      stage: targetState,
+      role: task.activeRole || AGENT_ROLES.PLANNER,
+      eventType: 'resumed',
+      message: `Resuming task in ${targetState}.`
+    });
+
+    await this._saveAndBroadcast(task);
+
+    if (targetState === AGENT_STATES.PLANNING && !task.plan) {
+      this._isExecuting = true;
+      try {
+        return await this._executePipeline(task, options);
+      } finally {
+        this._isExecuting = false;
+        this._abortController = null;
+      }
+    }
+
+    return this._cloneSafe(task);
+  }
+
+  async cancelTask(taskId = null) {
+    const task = this._resolveTargetTask(taskId);
+    if (!task) {
+      const err = new Error('No task found to cancel.');
+      err.code = 'TASK_NOT_FOUND';
+      throw err;
+    }
+
+    validateTransition(task.status, AGENT_STATES.CANCELLED);
+
+    this._abortReason = 'cancel';
+    if (this._abortController) {
+      try {
+        this._abortController.abort();
+      } catch (_) {}
+    }
+
+    if (this._pendingApprovalWait) {
+      const resolver = this._pendingApprovalWait.resolve;
+      this._pendingApprovalWait = null;
+      resolver({ decision: 'cancel' });
+    }
+
+    this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+    task.activeRole = null;
+    task.pausedFromState = null;
+    task.pendingApproval = null;
+    task.finalMessage = ReportGenerator.formatChatResponse(task);
+    this.permissionManager.clearTask(task.id);
+
+    this._appendEvent(task, {
+      stage: AGENT_STATES.CANCELLED,
+      role: null,
+      eventType: 'cancelled',
+      message: 'Task cancelled by user.'
+    });
+
+    return await this._saveAndBroadcast(task);
+  }
+
+  async approvePlan(taskId = null) {
+    const task = this._resolveTargetTask(taskId);
+    if (!task) {
+      const err = new Error('No task found to approve.');
+      err.code = 'TASK_NOT_FOUND';
+      throw err;
+    }
+
+    if (task.status !== AGENT_STATES.WAITING_FOR_APPROVAL) {
+      const err = new Error(`Plan approval is only valid in WAITING_FOR_APPROVAL (current: ${task.status}).`);
+      err.code = 'INVALID_STATE_TRANSITION';
+      throw err;
+    }
+
+    // If a live file/terminal approval card is waiting, route to submitApprovalDecision cleanly
+    if (this._pendingApprovalWait && task.pendingApproval) {
+      const decision = task.pendingApproval.kind === 'terminal' ? 'allow_once' : 'approve';
+      return await this.submitApprovalDecision(task.pendingApproval.approvalId, decision);
+    }
+
+    // Otherwise this was a planning-only stop; mark planning reviewed without falsely claiming execution succeeded unless work needed no code edits
+    if (!task.executionCompleted) {
+      this.transitionTaskState(task, AGENT_STATES.INVESTIGATING);
+      if (this._isExecuting) return this._cloneSafe(task);
+      this._isExecuting = true;
+      try {
+        return await this._executePipeline(task, {
+          workspaceRoot: task.workspaceRoot || this.workspaceRoot
+        });
+      } finally {
+        this._isExecuting = false;
+        this._abortController = null;
+      }
+    }
+
+    this.transitionTaskState(task, AGENT_STATES.REVIEWING);
+    this.transitionTaskState(task, AGENT_STATES.COMPLETED);
+    task.activeRole = null;
+    task.finalMessage = ReportGenerator.formatChatResponse(task);
+    return await this._saveAndBroadcast(task);
+  }
+
+  /**
+   * Optional on-demand sanitized report export into .laven/agent-reports/.
+   */
+  async saveTaskReports(taskId = null, customWorkspaceRoot = null) {
+    const task = this._resolveTargetTask(taskId);
+    if (!task) {
+      throw new Error('No agent task found to save report for.');
+    }
+    const wsRoot = customWorkspaceRoot || task.workspaceRoot || this.workspaceRoot;
+    if (!wsRoot) {
+      throw new Error('Open a workspace folder to save agent reports under .laven/agent-reports/.');
+    }
+    const saved = await ReportGenerator.saveReports({ workspaceRoot: wsRoot, task });
+    task.finalMessage = ReportGenerator.formatChatResponse(task);
+    await this._saveAndBroadcast(task);
+    return saved;
+  }
+
+  async selectTask(taskId) {
+    if (this._isExecuting) {
+      const err = new Error('Cannot switch tasks while executing.');
+      err.code = 'DUPLICATE_TASK';
+      throw err;
+    }
+    const found = this.persistence.getTask(taskId);
+    if (!found) {
+      const err = new Error(`Task "${taskId}" not found.`);
+      err.code = 'TASK_NOT_FOUND';
+      throw err;
+    }
+    this._activeTask = found;
+    await this.persistence.setActiveTaskId(found.id);
+    this._emit('taskUpdated', {
+      task: this._cloneSafe(found),
+      history: this.persistence.loadTasks()
+    });
+    return this._cloneSafe(found);
+  }
+
+  async resetViewToIdle() {
+    if (this.hasBlockingActiveTask()) {
+      const err = new Error('Cancel the active task before resetting.');
+      err.code = 'DUPLICATE_TASK';
+      throw err;
+    }
+    this._activeTask = null;
+    await this.persistence.setActiveTaskId(null);
+    this._emit('taskUpdated', {
+      task: null,
+      history: this.persistence.loadTasks()
+    });
+  }
+
+  async deleteTask(taskId) {
+    if (this._activeTask && this._activeTask.id === taskId && this.hasBlockingActiveTask()) {
+      const err = new Error('Cancel the active task before deleting it.');
+      err.code = 'DUPLICATE_TASK';
+      throw err;
+    }
+    await this.persistence.deleteTask(taskId);
+    if (this._activeTask && this._activeTask.id === taskId) {
+      this._activeTask = null;
+    }
+    this._emit('taskUpdated', {
+      task: this._activeTask ? this._cloneSafe(this._activeTask) : null,
+      history: this.persistence.loadTasks()
+    });
+  }
+
+  _resolveTargetTask(taskId) {
+    if (!this._initialized) this.initialize();
+    if (taskId) {
+      if (this._activeTask && this._activeTask.id === taskId) {
+        return this._ensureTaskDefaults(this._activeTask);
+      }
+      const persisted = this.persistence.getTask(taskId);
+      if (persisted) {
+        this._activeTask = this._ensureTaskDefaults(persisted);
+        return this._activeTask;
+      }
+      return null;
+    }
+    return this._activeTask;
+  }
+
+  async runTask(userGoal, options = {}) {
+    return await this.startTask(userGoal, options);
   }
 }
 
-module.exports = { AgentController };
+module.exports = {
+  AgentController
+};
