@@ -723,13 +723,14 @@
 
       const btnApprove = document.createElement('button');
       btnApprove.className = 'approval-btn primary';
-      btnApprove.textContent = 'Approve';
+      btnApprove.textContent = 'Approve Changes';
       btnApprove.addEventListener('click', () => {
         clearApprovalPrompt();
         if (vscode) {
           vscode.postMessage({
             command: 'agentDecision',
             approvalId: approval.approvalId,
+            taskId: approval.taskId,
             decision: 'approve'
           });
         }
@@ -737,13 +738,14 @@
 
       const btnReject = document.createElement('button');
       btnReject.className = 'approval-btn danger';
-      btnReject.textContent = 'Reject';
+      btnReject.textContent = 'Reject Changes';
       btnReject.addEventListener('click', () => {
         clearApprovalPrompt();
         if (vscode) {
           vscode.postMessage({
             command: 'agentDecision',
             approvalId: approval.approvalId,
+            taskId: approval.taskId,
             decision: 'reject'
           });
         }

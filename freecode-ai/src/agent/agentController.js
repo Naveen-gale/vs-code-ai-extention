@@ -28,7 +28,7 @@ const {
 } = require('./agentStates');
 const { Planner } = require('./planner');
 const { AGENT_ROLES, RoleRegistry } = require('./roles/agentRoles');
-const { AgentToolRegistry } = require('./toolRegistry');
+const { AgentToolRegistry, DEFAULT_STAGE_03_POLICY } = require('./toolRegistry');
 const { PermissionManager } = require('./permissionManager');
 const { TaskPersistence, redactSecretsFromString } = require('./taskPersistence');
 const { ReportGenerator } = require('./reportGenerator');
@@ -71,7 +71,8 @@ class AgentController {
 
     this.persistence = deps.persistence || new TaskPersistence(this.context);
     this.toolRegistry = deps.toolRegistry || AgentToolRegistry.createDefault({
-      permissionManager: this.permissionManager
+      permissionManager: this.permissionManager,
+      stagePolicy: DEFAULT_STAGE_03_POLICY
     });
     this.roleRegistry = deps.roleRegistry || RoleRegistry.createDefault(Planner);
 
@@ -609,7 +610,7 @@ class AgentController {
   /**
    * Called by ChatProvider when the user clicks Approve / Reject / Allow Once / Deny in Chat.
    */
-  async submitApprovalDecision(approvalId, decision) {
+  async submitApprovalDecision(approvalId, decision, taskId = null) {
     if (!this._initialized) this.initialize();
     const task = this._activeTask;
     if (!task || !task.pendingApproval) {
@@ -619,6 +620,11 @@ class AgentController {
     }
 
     const pending = task.pendingApproval;
+    if (taskId && pending.taskId && pending.taskId !== taskId) {
+      const err = new Error('Approval request belongs to an older task.');
+      err.code = 'APPROVAL_TASK_MISMATCH';
+      throw err;
+    }
     if (approvalId && pending.approvalId !== approvalId) {
       const err = new Error('Approval request ID mismatch.');
       err.code = 'APPROVAL_MISMATCH';
@@ -628,8 +634,10 @@ class AgentController {
     if (pending.kind === 'file_edit') {
       if (decision === 'approve') {
         this.permissionManager.grantFileApproval(task.id, pending.patchId);
+        task.approvalStatus = 'APPROVED';
       } else {
         this.permissionManager.rejectFileApproval(task.id, pending.patchId);
+        task.approvalStatus = 'REJECTED';
       }
     } else if (pending.kind === 'terminal') {
       const cmdDecision = (decision === 'allow_once' || decision === 'allow_task') ? decision : 'deny';
@@ -702,7 +710,7 @@ class AgentController {
       activeRole: null,
       planningCompleted: false,
       investigationCompleted: false,
-      investigationOnly: Boolean(options.investigationOnly),
+      investigationOnly: Boolean(options.investigationOnly || options.planOnly),
       executionCompleted: false,
       verificationSatisfied: false,
       workspaceRoot: effectiveWorkspaceRoot || null,
@@ -712,6 +720,12 @@ class AgentController {
       routingMode: 'auto',
       endpoint: null,
       plan: null,
+      conversationId: options.conversationId || null,
+      investigationSummary: options.previousInvestigation?.summary || '',
+      investigationContext: options.previousInvestigation || null,
+      proposedPatchId: null,
+      approvalStatus: 'NONE',
+      applicationStatus: 'NOT_APPLIED',
       pendingApproval: null,
       executionSummary: {
         summary: '',
@@ -814,7 +828,7 @@ class AgentController {
 
       // Stage 01 / Plan-only boundary OR missing workspace:
       // Planning completion MUST NEVER be confused with overall task COMPLETED!
-      if (!investigationOnly && (options.planOnly === true || !workspaceRoot)) {
+      if (options.planOnly === true || !workspaceRoot) {
         this.transitionTaskState(task, AGENT_STATES.WAITING_FOR_APPROVAL);
         task.executionCompleted = false;
         task.verificationSatisfied = false;
@@ -845,6 +859,26 @@ class AgentController {
 
     let investigation;
     try {
+      if (!investigationOnly && options.previousInvestigation) {
+        const previous = options.previousInvestigation;
+        const inspectedFiles = (previous.inspectedFiles || []).map((filePath) => {
+          try {
+            return fileTools.readWorkspaceFile(workspaceRoot, filePath, { maxBytes: 8000 });
+          } catch (_) {
+            return null;
+          }
+        }).filter(Boolean);
+        investigation = {
+          workspaceRoot,
+          files: previous.relevantFiles || previous.inspectedFiles || [],
+          directories: [],
+          packageJson: null,
+          inspectedFiles,
+          searchHits: previous.searchHits || [],
+          summary: previous.summary || '',
+          testDiscovery: testRunner.detectTestCommand(workspaceRoot)
+        };
+      } else {
       const investigator = this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR);
       const investigationContext = {
         goal: task.goal,
@@ -867,6 +901,7 @@ class AgentController {
           signal: this._abortController && this._abortController.signal
         });
       }
+      }
     } catch (invErr) {
       return await this._failTask(task, invErr);
     }
@@ -877,6 +912,13 @@ class AgentController {
 
     if (investigationOnly) {
       task.investigationCompleted = true;
+      task.investigationSummary = investigation.summary || '';
+      task.investigationContext = {
+        summary: investigation.summary || '',
+        inspectedFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
+        relevantFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
+        searchHits: (investigation.searchHits || []).slice(0, 30)
+      };
       task.executionCompleted = false;
       task.verificationSatisfied = false;
       task.executionSummary.summary = investigation.summary || (
@@ -894,6 +936,9 @@ class AgentController {
       this.transitionTaskState(task, AGENT_STATES.INVESTIGATION_COMPLETED);
       task.activeRole = null;
       task.finalMessage = ReportGenerator.formatChatResponse(task);
+      if (!task.finalMessage.toLowerCase().includes('implementation not performed')) {
+        task.finalMessage = `${task.finalMessage}\n\n**Status**\nNo files modified. implementation not performed.`;
+      }
       this.permissionManager.clearTask(task.id);
       this._appendEvent(task, {
         stage: AGENT_STATES.INVESTIGATION_COMPLETED,
@@ -1004,8 +1049,13 @@ class AgentController {
     );
 
     const runDeveloperAndApproveEdits = async () => {
-      if (task.status !== AGENT_STATES.EDITING) {
-        this.transitionTaskState(task, AGENT_STATES.EDITING);
+      if (task.status !== AGENT_STATES.GENERATING_PATCH) {
+        if (task.status === AGENT_STATES.EDITING) {
+          this.transitionTaskState(task, AGENT_STATES.GENERATING_PATCH);
+        } else {
+          this.transitionTaskState(task, AGENT_STATES.EDITING);
+          this.transitionTaskState(task, AGENT_STATES.GENERATING_PATCH);
+        }
       }
       task.activeRole = AGENT_ROLES.DEVELOPER;
       this._appendEvent(task, {
@@ -1016,12 +1066,15 @@ class AgentController {
       });
       await this._saveAndBroadcast(task);
 
-      // Re-read inspected files in case prior step changed anything
-      const refreshedInvestigation = await this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR).execute({
-        goal: task.goal,
-        plan: task.plan,
-        workspaceRoot
-      });
+      // Reuse the current bounded investigation context; re-read only if no context exists.
+      let developerInvestigation = investigation;
+      if (!developerInvestigation || !Array.isArray(developerInvestigation.inspectedFiles)) {
+        developerInvestigation = await this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR).execute({
+          goal: task.goal,
+          plan: task.plan,
+          workspaceRoot
+        });
+      }
 
       const devOutcome = await this._invokeRoleWithProvider(
         task,
@@ -1030,7 +1083,7 @@ class AgentController {
           goal: task.goal,
           plan: task.plan,
           workspaceRoot,
-          investigation: refreshedInvestigation,
+          investigation: developerInvestigation,
           lastFailureOutput
         },
         options
@@ -1058,6 +1111,9 @@ class AgentController {
       }
 
       latestPatchSet = patchSet;
+      task.proposedPatchId = patchSet.patchId;
+      task.approvalStatus = 'WAITING';
+      task.applicationStatus = 'NOT_APPLIED';
       task.executionSummary.proposedFiles = patchSet.files.map(f => f.filePath);
       task.executionSummary.combinedDiff = patchSet.combinedDiff;
 
@@ -1076,7 +1132,10 @@ class AgentController {
           reason: f.reason
         })),
         diffPreview: patchSet.combinedDiff,
-        patchId: patchSet.patchId
+        patchId: patchSet.patchId,
+        patchFingerprint: patchSet.patchFingerprint,
+        filePaths: patchSet.files.map(f => f.filePath),
+        sourceHashes: Object.fromEntries(patchSet.files.map(f => [f.filePath, f.oldContentHash]))
       });
 
       if (decision === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
@@ -1089,19 +1148,26 @@ class AgentController {
       if (decision !== 'approve') {
         // User rejected file modification -> NEVER touch disk
         editsRejected = true;
+        task.applicationStatus = 'NOT_APPLIED';
+        task.approvalStatus = 'REJECTED';
         task.executionSummary.rejectionNote = 'No files were modified because the proposed changes were rejected.';
         return { interrupted: false, applied: false, rejected: true };
       }
 
       // Apply approved patch batch through PermissionManager + ToolRegistry
       this.permissionManager.assertFileApproval(task.id, patchSet.patchId);
-      this.transitionTaskState(task, AGENT_STATES.EDITING);
+      this.transitionTaskState(task, AGENT_STATES.APPLYING_CHANGES);
       const applyResult = await this.toolRegistry.executeTool(
         'applyPatch',
         { workspaceRoot, patchSet },
-        { approvalGranted: true }
+        {
+          approvalGranted: true,
+          taskId: task.id,
+          approvedPatchId: patchSet.patchId
+        }
       );
 
+      task.applicationStatus = 'APPLIED';
       task.executionSummary.filesCreated.push(...applyResult.filesCreated);
       task.executionSummary.filesModified.push(...applyResult.filesModified);
       task.executionSummary.filesDeleted.push(...applyResult.filesDeleted);
@@ -1258,6 +1324,9 @@ class AgentController {
     task.verificationSatisfied = false;
     task.error = message;
     task.errorCategory = category;
+    if (task.approvalStatus === 'APPROVED' && task.applicationStatus !== 'APPLIED') {
+      task.applicationStatus = 'PATCH_FAILED';
+    }
     task.finalMessage = ReportGenerator.formatChatResponse(task);
     this.permissionManager.clearTask(task.id);
 

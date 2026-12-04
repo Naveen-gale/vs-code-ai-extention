@@ -283,7 +283,7 @@ class Planner {
     const response = await providerInstance.complete(messages, {
       systemPrompt,
       model: model || providerInstance.model,
-      maxTokens: 1200,
+      maxTokens: 200,
       temperature: 0.2,
       signal,
       taskType

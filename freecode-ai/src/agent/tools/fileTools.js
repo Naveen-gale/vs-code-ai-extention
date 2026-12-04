@@ -477,5 +477,6 @@ module.exports = {
   IGNORED_DIRS,
   SENSITIVE_FILE_RX,
   BINARY_EXT_RX,
+  isSupportedTextFile,
   MAX_FILE_BYTES
 };

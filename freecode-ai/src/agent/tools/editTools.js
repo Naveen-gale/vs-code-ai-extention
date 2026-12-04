@@ -9,7 +9,95 @@
 const fs = require('fs');
 const path = require('path');
 const vscode = require('vscode');
-const { resolveSafeWorkspacePath, SENSITIVE_FILE_RX } = require('./fileTools');
+const { resolveSafeWorkspacePath, SENSITIVE_FILE_RX, isSupportedTextFile } = require('./fileTools');
+const crypto = require('crypto');
+const { TextDecoder } = require('util');
+
+const MAX_PATCH_BYTES = 1024 * 1024;
+const MAX_PATCH_FILES = 20;
+const MAX_EDIT_FILE_BYTES = 256 * 1024;
+const GENERATED_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'target', 'coverage', 'generated',
+  '.next', '.nuxt', '.cache', '.turbo', 'vendor', '.git'
+]);
+const BINARY_OR_UNEXPECTED_EXT = /\.(?:png|jpe?g|gif|ico|webp|woff2?|ttf|otf|eot|pdf|zip|gz|tar|7z|rar|vsix|exe|dll|so|dylib|bin|class|jar|war|pyc|mp4|mp3|wav|sqlite|db)$/i;
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+}
+
+function stablePatchFingerprint(files) {
+  const canonical = files.map((file) => ({
+    filePath: file.filePath,
+    action: file.action,
+    oldContentHash: file.oldContentHash,
+    newContentHash: file.newContentHash
+  }));
+  return `patch_${sha256(JSON.stringify(canonical)).slice(0, 32)}`;
+}
+
+function assertTextEncoding(buffer) {
+  for (let i = 0; i < buffer.length; i++) {
+    if (buffer[i] === 0) {
+      const err = new Error('Binary file content is not supported for patch editing.');
+      err.code = 'BINARY_FILE_BLOCKED';
+      throw err;
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch (_) {
+    const err = new Error('File content must be valid UTF-8.');
+    err.code = 'INVALID_ENCODING';
+    throw err;
+  }
+}
+
+function applyTargetedEdits(oldContent, edits) {
+  if (!Array.isArray(edits) || edits.length === 0) {
+    const err = new Error('At least one targeted edit is required.');
+    err.code = 'MISSING_PATCH_PROPERTY';
+    throw err;
+  }
+
+  const lineEnding = oldContent.includes('\r\n') ? '\r\n' : '\n';
+  const lines = oldContent.split(/\r?\n/);
+  const replacementLines = [...lines];
+
+  for (const edit of edits) {
+    if (!edit || typeof edit !== 'object') {
+      const err = new Error('Targeted edits must be objects.');
+      err.code = 'MALFORMED_PATCH';
+      throw err;
+    }
+    const startLine = edit.startLine;
+    const endLine = edit.endLine;
+    if (!Number.isInteger(startLine) || !Number.isInteger(endLine) ||
+        startLine < 1 || endLine < startLine || endLine > replacementLines.length) {
+      const err = new Error('Malformed targeted edit line range.');
+      err.code = 'MALFORMED_LINE_RANGE';
+      throw err;
+    }
+    if (typeof edit.expectedText !== 'string' || typeof edit.replacementText !== 'string') {
+      const err = new Error('Targeted edits require expectedText and replacementText strings.');
+      err.code = 'MISSING_PATCH_PROPERTY';
+      throw err;
+    }
+
+    const actual = replacementLines.slice(startLine - 1, endLine).join(lineEnding);
+    if (actual !== edit.expectedText) {
+      const err = new Error(`Ambiguous or stale expectedText at lines ${startLine}-${endLine}.`);
+      err.code = 'AMBIGUOUS_EXPECTED_TEXT';
+      throw err;
+    }
+    replacementLines.splice(
+      startLine - 1,
+      endLine - startLine + 1,
+      ...edit.replacementText.split(/\r?\n/)
+    );
+  }
+  return replacementLines.join(lineEnding);
+}
 
 /**
  * Produce a concise readable diff preview comparing old and new file contents.
@@ -94,32 +182,111 @@ function preparePatchSet(proposedChanges, options = {}) {
   if (!workspaceRoot) {
     throw new Error('workspaceRoot is required to prepare patches.');
   }
-  if (!Array.isArray(proposedChanges) || proposedChanges.length === 0) {
-    return {
-      patchId: `patch_${Date.now()}_empty`,
-      fileCount: 0,
-      files: [],
-      combinedDiff: ''
-    };
+  if (!Array.isArray(proposedChanges)) {
+    const err = new Error('Patch changes must be an array.');
+    err.code = 'MALFORMED_PATCH';
+    throw err;
+  }
+  if (proposedChanges.length === 0) return { patchId: null, fileCount: 0, files: [], combinedDiff: '' };
+  if (proposedChanges.length > MAX_PATCH_FILES) {
+    const err = new Error(`Patch exceeds the ${MAX_PATCH_FILES}-file limit.`);
+    err.code = 'PATCH_TOO_LARGE';
+    throw err;
   }
 
   const preparedFiles = [];
+  const seenPaths = new Set();
+  let patchBytes = 0;
 
   for (const change of proposedChanges) {
-    if (!change || !change.filePath) continue;
+    if (!change || typeof change !== 'object' || Array.isArray(change)) {
+      const err = new Error('Each patch change must be an object.');
+      err.code = 'MALFORMED_PATCH';
+      throw err;
+    }
+    if (typeof change.filePath !== 'string' || !change.filePath.trim()) {
+      const err = new Error('A filePath is required for every patch change.');
+      err.code = 'MISSING_PATCH_PROPERTY';
+      throw err;
+    }
     const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, change.filePath);
+    const normalized = relPath.replace(/\\/g, '/');
+    if (seenPaths.has(normalized)) {
+      const err = new Error(`Duplicate patch operation for "${normalized}".`);
+      err.code = 'DUPLICATE_PATCH_OPERATION';
+      throw err;
+    }
+    seenPaths.add(normalized);
+    const pathParts = normalized.split('/');
+    if (pathParts.some((part) => GENERATED_DIRS.has(part.toLowerCase()))) {
+      const err = new Error(`Generated or excluded directory is not editable: "${normalized}".`);
+      err.code = 'GENERATED_DIRECTORY_BLOCKED';
+      throw err;
+    }
     if (SENSITIVE_FILE_RX.test(path.basename(absPath))) {
       const err = new Error(`Refusing to propose edits to sensitive file "${relPath}".`);
       err.code = 'SENSITIVE_FILE_BLOCKED';
       throw err;
     }
+    if (BINARY_OR_UNEXPECTED_EXT.test(path.basename(absPath)) || !isSupportedTextFile(absPath)) {
+      const err = new Error(`Unexpected or binary file type is not editable: "${relPath}".`);
+      err.code = 'UNSUPPORTED_FILE_TYPE';
+      throw err;
+    }
 
     const exists = fs.existsSync(absPath);
     let action = change.action || (exists ? 'modify' : 'create');
-    if (action === 'modify' && !exists) action = 'create';
+    if (!['modify', 'create'].includes(action)) {
+      const err = new Error(`Unsupported patch action "${action}".`);
+      err.code = 'UNSUPPORTED_PATCH_ACTION';
+      throw err;
+    }
+    if (action === 'modify' && !exists) {
+      const err = new Error(`Cannot modify missing file "${normalized}".`);
+      err.code = 'FILE_NOT_FOUND';
+      throw err;
+    }
+    if (action === 'create' && exists) {
+      const err = new Error(`Cannot create existing file "${normalized}".`);
+      err.code = 'CREATE_TARGET_EXISTS';
+      throw err;
+    }
 
-    const oldContent = exists ? fs.readFileSync(absPath, 'utf8') : '';
-    const newContent = action === 'delete' ? '' : String(change.newContent !== undefined ? change.newContent : '');
+    const oldContent = exists ? assertTextEncoding(fs.readFileSync(absPath)) : '';
+    const oldContentHash = sha256(oldContent);
+    if (change.expectedContentHash && change.expectedContentHash !== oldContentHash) {
+      const err = new Error(`Source content changed before patch preparation: "${normalized}".`);
+      err.code = 'STALE_SOURCE_CONTENT';
+      throw err;
+    }
+
+    let newContent;
+    if (Array.isArray(change.edits)) {
+      if (action !== 'modify') {
+        const err = new Error('Targeted edits are only supported for existing files.');
+        err.code = 'MALFORMED_PATCH';
+        throw err;
+      }
+      newContent = applyTargetedEdits(oldContent, change.edits);
+    } else {
+      if (typeof change.newContent !== 'string') {
+        const err = new Error(`A newContent string is required for "${normalized}".`);
+        err.code = 'MISSING_PATCH_PROPERTY';
+        throw err;
+      }
+      newContent = change.newContent;
+    }
+    if (Buffer.byteLength(newContent, 'utf8') > MAX_EDIT_FILE_BYTES) {
+      const err = new Error(`Proposed content for "${normalized}" exceeds the file size limit.`);
+      err.code = 'PATCH_TOO_LARGE';
+      throw err;
+    }
+    patchBytes += Buffer.byteLength(newContent, 'utf8');
+    if (patchBytes > MAX_PATCH_BYTES) {
+      const err = new Error(`Patch exceeds the ${MAX_PATCH_BYTES}-byte limit.`);
+      err.code = 'PATCH_TOO_LARGE';
+      throw err;
+    }
     const diff = buildUnifiedDiff(relPath, oldContent, newContent, action);
 
     preparedFiles.push({
@@ -127,6 +294,8 @@ function preparePatchSet(proposedChanges, options = {}) {
       absPath,
       action,
       reason: change.reason || '',
+      oldContentHash,
+      newContentHash: sha256(newContent),
       linesAdded: diff.linesAdded,
       linesRemoved: diff.linesRemoved,
       diffPreview: diff.diffPreview,
@@ -135,9 +304,11 @@ function preparePatchSet(proposedChanges, options = {}) {
     });
   }
 
-  const patchId = `patch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const patchId = stablePatchFingerprint(preparedFiles);
+  const patchFingerprint = patchId;
   return {
     patchId,
+    patchFingerprint,
     fileCount: preparedFiles.length,
     files: preparedFiles,
     combinedDiff: preparedFiles.map(f => f.diffPreview).join('\n\n')
@@ -156,6 +327,28 @@ function applyApprovedPatchSet(patchSet, options = {}) {
     err.code = 'APPROVAL_REQUIRED';
     throw err;
   }
+  if (!patchSet || !Array.isArray(patchSet.files)) {
+    const err = new Error('Malformed patch set.');
+    err.code = 'MALFORMED_PATCH';
+    throw err;
+  }
+  if (!options.taskId || !options.approvedPatchId || options.approvedPatchId !== patchSet.patchId) {
+    const err = new Error('Approval is not bound to this exact patch and task.');
+    err.code = 'APPROVAL_MISMATCH';
+    throw err;
+  }
+  if (stablePatchFingerprint(patchSet.files) !== patchSet.patchId) {
+    const err = new Error('The prepared patch was modified after approval.');
+    err.code = 'PATCH_MODIFIED_AFTER_APPROVAL';
+    throw err;
+  }
+  for (const item of patchSet.files) {
+    if (typeof item.newContent !== 'string' || sha256(item.newContent) !== item.newContentHash) {
+      const err = new Error('The proposed file content was modified after approval.');
+      err.code = 'PATCH_MODIFIED_AFTER_APPROVAL';
+      throw err;
+    }
+  }
   if (!patchSet || !Array.isArray(patchSet.files) || patchSet.files.length === 0) {
     return { filesCreated: [], filesModified: [], filesDeleted: [] };
   }
@@ -164,26 +357,50 @@ function applyApprovedPatchSet(patchSet, options = {}) {
   const filesCreated = [];
   const filesModified = [];
   const filesDeleted = [];
+  const backups = [];
 
-  for (const item of patchSet.files) {
-    const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, item.filePath);
-    if (item.action === 'delete') {
-      if (fs.existsSync(absPath)) {
-        fs.unlinkSync(absPath);
-        filesDeleted.push(relPath);
+  try {
+    for (const item of patchSet.files) {
+      const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, item.filePath);
+      const existedBefore = fs.existsSync(absPath);
+      const currentContent = existedBefore ? assertTextEncoding(fs.readFileSync(absPath)) : '';
+      if (sha256(currentContent) !== item.oldContentHash) {
+        const err = new Error(`Source file changed since approval: "${relPath}". Patch rejected.`);
+        err.code = 'STALE_SOURCE_CONTENT';
+        throw err;
       }
-      continue;
+      if (item.action === 'create' && existedBefore) {
+        const err = new Error(`Create target already exists: "${relPath}".`);
+        err.code = 'CREATE_TARGET_EXISTS';
+        throw err;
+      }
+      if (item.action === 'modify' && !existedBefore) {
+        const err = new Error(`Modify target disappeared: "${relPath}".`);
+        err.code = 'FILE_NOT_FOUND';
+        throw err;
+      }
+      backups.push({ absPath, existedBefore, content: currentContent, relPath });
     }
 
-    const existedBefore = fs.existsSync(absPath);
-    fs.mkdirSync(path.dirname(absPath), { recursive: true });
-    fs.writeFileSync(absPath, item.newContent, 'utf8');
-
-    if (existedBefore && item.action !== 'create') {
-      filesModified.push(relPath);
-    } else {
-      filesCreated.push(relPath);
+    for (let i = 0; i < patchSet.files.length; i++) {
+      const item = patchSet.files[i];
+      const backup = backups[i];
+      fs.mkdirSync(path.dirname(backup.absPath), { recursive: true });
+      fs.writeFileSync(backup.absPath, item.newContent, 'utf8');
+      if (assertTextEncoding(fs.readFileSync(backup.absPath)) !== item.newContent) {
+        throw new Error(`File write verification failed: "${backup.relPath}".`);
+      }
+      if (item.action === 'create') filesCreated.push(backup.relPath);
+      else filesModified.push(backup.relPath);
     }
+  } catch (err) {
+    for (const backup of backups.reverse()) {
+      try {
+        if (backup.existedBefore) fs.writeFileSync(backup.absPath, backup.content, 'utf8');
+        else if (fs.existsSync(backup.absPath)) fs.unlinkSync(backup.absPath);
+      } catch (_) {}
+    }
+    throw err;
   }
 
   return {

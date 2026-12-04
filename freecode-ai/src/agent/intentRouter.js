@@ -9,6 +9,8 @@
 const IntentRoute = Object.freeze({
   CHAT: 'chat',
   AGENT: 'agent',
+  INVESTIGATE: 'investigate',
+  IMPLEMENT: 'implement',
   CLARIFY: 'clarify'
 });
 
@@ -35,6 +37,39 @@ const AMBIGUOUS_SHORT_RX = /^\s*(?:fix\s+(?:this|it|bugs?)|improve\s+(?:this|it)
 function classifyIntent(text, options = {}) {
   const raw = String(text || '').trim();
   const lower = raw.toLowerCase();
+  const previousTask = options.previousTask && typeof options.previousTask === 'object'
+    ? options.previousTask
+    : null;
+
+  if (/^find\s+and\s+fix\b/i.test(raw) || /\bfind\s+and\s+fix\s+bugs?\b/i.test(raw)) {
+    return {
+      route: IntentRoute.AGENT,
+      reason: 'Combined find-and-fix request remains in the read-only investigation Stage 03 boundary',
+      effectiveGoal: raw
+    };
+  }
+
+  const contextualImplementation = /^(?:please\s+)?(?:fix|apply|do|change|update|implement|correct|patch|modify|edit)\b/i.test(raw) ||
+    /^(?:fix\s+(?:this|it)|apply\s+(?:that|this|it)|do\s+(?:it|that)|change\s+(?:this|it)|update\s+(?:this|it)|implement\s+(?:it|that)|correct\s+(?:it|this)|patch\s+(?:it|this))\b/i.test(raw);
+  if (contextualImplementation && previousTask && (
+    previousTask.investigationCompleted ||
+    previousTask.status === 'INVESTIGATION_COMPLETED' ||
+    previousTask.status === 'WAITING_FOR_APPROVAL' ||
+    previousTask.pendingApproval ||
+    (previousTask.executionSummary && previousTask.executionSummary.inspectedFiles?.length)
+  )) {
+    return {
+      route: IntentRoute.IMPLEMENT,
+      reason: 'Implementation follow-up reuses the previous investigation or pending patch',
+      effectiveGoal: raw
+    };
+  }
+
+  if (/^(?:approve|reject)\s+(?:the\s+)?changes?[\s!.?]*$/i.test(raw)) {
+    return previousTask?.pendingApproval
+      ? { route: IntentRoute.CHAT, reason: 'Approval commands are handled by the approval UI event', effectiveGoal: raw }
+      : { route: IntentRoute.CLARIFY, reason: 'No pending patch to approve or reject', effectiveGoal: raw, clarificationQuestion: 'There is no pending file change to approve or reject.' };
+  }
 
   // Handle reply to a previous clarification prompt
   if (options.pendingClarificationGoal) {
@@ -61,8 +96,34 @@ function classifyIntent(text, options = {}) {
   const hasFileRef = FILE_EXT_RX.test(raw);
   const hasAgentVerb = AGENT_ACTION_VERBS_RX.test(raw);
   const hasInvestigationTarget = INVESTIGATION_TARGET_RX.test(raw);
+  const hasCodeFence = raw.includes('```');
 
-  // Explicit run project / tests / diagnose errors is always an Agent task
+  if (AMBIGUOUS_SHORT_RX.test(raw) && !hasCodeFence && !hasWorkspaceRef && !previousTask) {
+    return {
+      route: IntentRoute.CLARIFY,
+      reason: 'Ambiguous short request without explicit workspace vs chat scope',
+      effectiveGoal: raw,
+      clarificationQuestion: 'Would you like me to investigate and update files in your workspace, or just show an example in Chat?'
+    };
+  }
+
+  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply)\b/i.test(raw);
+  const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check)\b/i.test(raw);
+
+  if (
+    explicitInvestigation &&
+    (hasFileRef || hasWorkspaceRef || hasInvestigationTarget) &&
+    !/\bfind\s+and\s+fix\b/i.test(raw) &&
+    !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch)\b/i.test(raw)
+  ) {
+    return {
+      route: IntentRoute.INVESTIGATE,
+      reason: 'Explicit workspace investigation request',
+      effectiveGoal: raw
+    };
+  }
+
+  // Explicit run project / tests is an implementation/agent task
   if (/\b(run\s+(?:my\s+|the\s+)?(?:project|app|tests?|test\s+suite|build|npm\s+test)|diagnose\s+errors?)\b/i.test(raw)) {
     return {
       route: IntentRoute.AGENT,
@@ -71,8 +132,16 @@ function classifyIntent(text, options = {}) {
     };
   }
 
+  if (explicitImplementation && !explicitInvestigation && !hasCodeFence) {
+    return {
+      route: IntentRoute.IMPLEMENT,
+      reason: 'Explicit implementation request',
+      effectiveGoal: raw
+    };
+  }
+
+
   // Conversational Q&A with pasted code or general programming question (no workspace modification requested)
-  const hasCodeFence = raw.includes('```');
   if (CONVERSATIONAL_PREFIX.test(raw) && !hasWorkspaceRef) {
     return {
       route: IntentRoute.CHAT,
