@@ -82,12 +82,9 @@ function stripThinkingAndParseJson(rawText) {
         return JSON.parse(cleaned.slice(start, end + 1));
       } catch (__) {}
     }
-    return {
-      summary: cleaned.slice(0, 600),
-      findings: [],
-      changes: [],
-      suggestedCommand: null
-    };
+    const err = new Error('Developer returned invalid JSON patch content.');
+    err.code = 'INVALID_PATCH_JSON';
+    throw err;
   }
 }
 
@@ -300,7 +297,7 @@ class InvestigatorRole extends BaseAgentRole {
       {
         systemPrompt: INVESTIGATOR_SYSTEM_PROMPT,
         model: deps.model || deps.providerInstance.model,
-        maxTokens: 1400,
+        maxTokens: 300,
         temperature: 0.1,
         signal: deps.signal,
         taskType: 'agent'
@@ -372,7 +369,7 @@ class DeveloperRole extends BaseAgentRole {
       {
         systemPrompt: DEVELOPER_SYSTEM_PROMPT,
         model: deps.model || providerInstance.model,
-        maxTokens: 2048,
+        maxTokens: 500,
         temperature: 0.2,
         signal: deps.signal,
         taskType: 'agent'

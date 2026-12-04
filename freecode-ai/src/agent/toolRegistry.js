@@ -37,6 +37,14 @@ const DEFAULT_STAGE_02_POLICY = Object.freeze({
   requireApprovalForTerminal: true
 });
 
+const DEFAULT_STAGE_03_POLICY = Object.freeze({
+  stage: 3,
+  allowWorkspaceModification: true,
+  allowTerminalExecution: false,
+  requireApprovalForEdits: true,
+  requireApprovalForTerminal: true
+});
+
 class AgentToolRegistry {
   /**
    * @param {object} [options]
@@ -242,7 +250,9 @@ class AgentToolRegistry {
       mutatesWorkspace: true,
       execute: async ({ workspaceRoot, patchSet }, ctx) => editTools.applyApprovedPatchSet(patchSet, {
         workspaceRoot,
-        approvalGranted: ctx.approvalGranted
+        approvalGranted: ctx.approvalGranted,
+        taskId: ctx.taskId,
+        approvedPatchId: ctx.approvedPatchId
       })
     });
 
@@ -270,5 +280,6 @@ module.exports = {
   ToolCategory,
   DEFAULT_STAGE_POLICY,
   DEFAULT_STAGE_01_POLICY: DEFAULT_STAGE_POLICY,
-  DEFAULT_STAGE_02_POLICY
+  DEFAULT_STAGE_02_POLICY,
+  DEFAULT_STAGE_03_POLICY
 };

@@ -34,33 +34,57 @@ class ReportGenerator {
 
     // 1. Honest top-level status / completion summary
     if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED) {
-      lines.push('**Investigation complete — implementation not performed.**');
-      if (results.summary) lines.push(`\n${redactSecretsFromString(results.summary)}`);
+      lines.push('**Finding**');
+      lines.push(redactSecretsFromString(results.summary || 'The relevant workspace files were inspected.'));
+      if (Array.isArray(results.inspectedFiles) && results.inspectedFiles.length > 0) {
+        lines.push(`\n**File**\n${results.inspectedFiles.slice(0, 5).map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
+      }
+      if (Array.isArray(results.searchHits) && results.searchHits.length > 0) {
+        lines.push('\n**Evidence**');
+        results.searchHits.slice(0, 3).forEach((hit) => {
+          lines.push(`- \`${redactSecretsFromString(hit.filePath)}:${hit.line}\`: ${redactSecretsFromString(hit.preview)}`);
+        });
+      }
+      lines.push('\n**Status**\nNo files modified. implementation not performed.');
     } else if (task.status === AGENT_STATES.CANCELLED) {
-      lines.push(`Task stopped: **${task.title || 'Coding Task'}**`);
       if (results.rejectionNote) {
-        lines.push(`\n${results.rejectionNote}`);
+        lines.push(`**Patch rejected**\n${results.rejectionNote}`);
       } else {
-        lines.push('\nThe task was cancelled before completion.');
+        lines.push('**Cancelled**\nNo files were modified.');
       }
     } else if (task.status === AGENT_STATES.FAILED) {
-      lines.push(`Unable to complete **${task.title || 'task'}**.`);
+      lines.push(`**Failed**\n${task.applicationStatus === 'PATCH_FAILED' ? 'The patch could not be applied safely.' : 'The requested task could not be completed.'}`);
       if (task.error) {
-        lines.push(`\n**Error:** ${redactSecretsFromString(task.error)}`);
+        lines.push(`\n**Reason**\n${redactSecretsFromString(task.error)}`);
       }
+      if (Array.isArray(results.proposedFiles) && results.proposedFiles.length) {
+        lines.push(`\n**File**\n${results.proposedFiles.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
+      }
+      lines.push('\n**Status**\nFile not changed unless verified otherwise.');
     } else if (task.status === AGENT_STATES.WAITING_FOR_APPROVAL || task.status === AGENT_STATES.PAUSED || (task.planningCompleted && !task.executionCompleted)) {
       lines.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
-      if (plan && plan.summary) {
-        lines.push(`\n${redactSecretsFromString(plan.summary)}`);
-      }
+      lines.push('\n**PATCH_GENERATED**\nWaiting for your approval.');
     } else if (task.status === AGENT_STATES.COMPLETED) {
-      lines.push(`**Completed:** ${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
+      const touched = [...modified, ...created];
+      if (touched.length > 0) {
+        lines.push(`**Applied**\n${touched.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
+        lines.push('\n**Verification**\nFile modification confirmed.');
+      } else {
+        lines.push(`**Completed**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
+      }
     } else {
       lines.push(redactSecretsFromString(results.summary || task.title || 'Update from Laven.'));
     }
 
     // 2. Important changes made (when edits or review findings exist)
-    if (Array.isArray(results.changesSummary) && results.changesSummary.length > 0) {
+    if (
+      task.status !== AGENT_STATES.COMPLETED &&
+      task.status !== AGENT_STATES.CANCELLED &&
+      task.status !== AGENT_STATES.FAILED &&
+      task.status !== AGENT_STATES.WAITING_FOR_APPROVAL &&
+      Array.isArray(results.changesSummary) &&
+      results.changesSummary.length > 0
+    ) {
       lines.push('\n**Changes & Findings**');
       for (const item of results.changesSummary) {
         lines.push(`- ${redactSecretsFromString(item)}`);

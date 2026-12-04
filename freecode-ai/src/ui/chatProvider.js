@@ -140,7 +140,11 @@ class ChatProvider {
       case 'agentDecision':
         if (this.agentController) {
           try {
-            await this.agentController.submitApprovalDecision(message.approvalId, message.decision);
+            await this.agentController.submitApprovalDecision(
+              message.approvalId,
+              message.decision,
+              message.taskId || null
+            );
           } catch (err) {
             this.postMessage({ type: 'agentApprovalCleared' });
             this.postMessage({ type: 'status', status: 'error', message: err.message });
@@ -551,7 +555,8 @@ class ChatProvider {
         ? { route: options.forceRoute, effectiveGoal: trimmed }
         : classifyIntent(trimmed, {
           pendingClarificationGoal: this._pendingClarificationGoal,
-          hasWorkspace: Boolean(wsRoot)
+          hasWorkspace: Boolean(wsRoot),
+          previousTask: this.agentController ? this.agentController.getActiveTask() : null
         });
 
       if (decision.route === IntentRoute.CLARIFY) {
@@ -580,8 +585,29 @@ class ChatProvider {
       this._pendingClarificationGoal = null;
 
       if (decision.route === IntentRoute.AGENT) {
+        const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed);
         await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
           workspaceRoot: wsRoot,
+          investigationOnly: readOnlyAgentRequest,
+          planOnly: options.planOnly,
+          saveReport: options.saveReport
+        });
+        return;
+      }
+      if (decision.route === IntentRoute.INVESTIGATE) {
+        await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
+          workspaceRoot: wsRoot,
+          investigationOnly: true,
+          planOnly: options.planOnly,
+          saveReport: options.saveReport
+        });
+        return;
+      }
+      if (decision.route === IntentRoute.IMPLEMENT) {
+        await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
+          workspaceRoot: wsRoot,
+          investigationOnly: false,
+          previousTask: this.agentController ? this.agentController.getActiveTask() : null,
           planOnly: options.planOnly,
           saveReport: options.saveReport
         });
@@ -718,19 +744,49 @@ class ChatProvider {
     });
 
     try {
-      const task = await this.agentController.startTask(effectiveGoal || rawUserText, {
+      const previousTask = options.previousTask || null;
+      let taskGoal = effectiveGoal || rawUserText;
+      if (!options.investigationOnly && previousTask) {
+        const previousSummary = previousTask.executionSummary?.summary ||
+          previousTask.investigationSummary ||
+          previousTask.finalMessage ||
+          '';
+        const previousFiles = [
+          ...(previousTask.executionSummary?.inspectedFiles || []),
+          ...(previousTask.investigationContext?.relevantFiles || [])
+        ].filter((v, i, a) => a.indexOf(v) === i).slice(0, 8);
+        const contextParts = [
+          previousSummary ? `Previous investigation summary: ${previousSummary}` : '',
+          previousFiles.length ? `Relevant files: ${previousFiles.join(', ')}` : ''
+        ].filter(Boolean);
+        if (contextParts.length) {
+          taskGoal = `${taskGoal}\n\nContext from the previous investigation:\n${contextParts.join('\n')}`;
+        }
+      }
+
+      const task = await this.agentController.startTask(taskGoal, {
         workspaceRoot: options.workspaceRoot !== undefined ? options.workspaceRoot : this._getWorkspaceRoot(),
-        investigationOnly: options.planOnly !== true,
+        investigationOnly: options.investigationOnly === true || options.planOnly === true,
         planOnly: options.planOnly,
-        saveReport: options.saveReport
+        saveReport: options.saveReport,
+        previousInvestigation: options.previousTask ? {
+          summary: options.previousTask.executionSummary?.summary || options.previousTask.investigationSummary || '',
+          inspectedFiles: options.previousTask.executionSummary?.inspectedFiles || [],
+          relevantFiles: options.previousTask.investigationContext?.relevantFiles || [],
+          searchHits: options.previousTask.executionSummary?.searchHits || []
+        } : null
       });
 
       this.postMessage({ type: 'agentApprovalCleared' });
 
       const finalContent = task.finalMessage || ReportGenerator.formatChatResponse(task);
+      const guaranteedFinalContent = task.status === AGENT_STATES.INVESTIGATION_COMPLETED &&
+        !finalContent.toLowerCase().includes('implementation not performed')
+        ? `${finalContent}\n\n**Status**\nNo files modified. implementation not performed.`
+        : finalContent;
       const assistantPayload = {
         role: 'assistant',
-        content: finalContent,
+        content: guaranteedFinalContent,
         provider: task.provider,
         model: task.model,
         usage: task.usage && task.usage.requests > 0 ? task.usage : null,
