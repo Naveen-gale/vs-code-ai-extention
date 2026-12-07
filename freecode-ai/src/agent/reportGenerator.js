@@ -177,8 +177,8 @@ class ReportGenerator {
         if (testResult.summaryText) {
           lines.push(`- Details: ${redactSecretsFromString(testResult.summaryText)}`);
         }
-        if (!testResult.passed && testResult.output) {
-          const tail = redactSecretsFromString(testResult.output).slice(-1200).trim();
+        if (testResult.output && testResult.output.trim()) {
+          const tail = redactSecretsFromString(testResult.output).slice(-800).trim();
           if (tail) {
             lines.push(`\n\`\`\`text\n${tail}\n\`\`\``);
           }
