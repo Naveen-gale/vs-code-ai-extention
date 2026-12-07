@@ -714,7 +714,8 @@
     if (vscode) {
       vscode.postMessage({
         command: 'sendMessage',
-        text: text
+        text: text,
+        terminalPermissionMode: currentPermissionMode
       });
     }
 

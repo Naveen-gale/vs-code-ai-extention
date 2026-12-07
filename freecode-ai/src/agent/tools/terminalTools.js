@@ -86,14 +86,30 @@ function getOrCreateTerminalSession(taskId, options = {}) {
     options.useVscodeTerminal !== false &&
     vscode &&
     vscode.window &&
-    typeof vscode.window.createTerminal === 'function'
+    typeof vscode.window.createTerminal === 'function' &&
+    typeof vscode.EventEmitter === 'function'
   ) {
+    const writeEmitter = new vscode.EventEmitter();
+    const pty = {
+      onDidWrite: writeEmitter.event,
+      open: () => {},
+      close: () => {}
+    };
     const term = vscode.window.createTerminal({
-      name: `Laven Task`,
-      cwd: options.workspaceRoot || undefined
+      name: 'Laven Terminal',
+      pty
     });
-    taskTerminalSessions.set(taskId, term);
-    return term;
+    const session = {
+      term,
+      write: (text) => {
+        try {
+          const normalized = String(text || '').replace(/\r?\n/g, '\r\n');
+          writeEmitter.fire(normalized);
+        } catch (_) {}
+      }
+    };
+    taskTerminalSessions.set(taskId, session);
+    return session;
   }
   return null;
 }
@@ -299,6 +315,11 @@ function executeCommand(command, options = {}) {
     };
     activeProcesses.set(processId, procRecord);
 
+    const vsSession = taskId ? getOrCreateTerminalSession(taskId, { workspaceRoot: options.workspaceRoot }) : null;
+    if (vsSession && typeof vsSession.write === 'function') {
+      vsSession.write(`\r\n$ ${trimmed}\r\n`);
+    }
+
     let settled = false;
     let timedOut = false;
     let cancelled = false;
@@ -340,6 +361,12 @@ function executeCommand(command, options = {}) {
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
         procRecord.stdout = appendBounded(procRecord.stdout, chunk);
+        if (vsSession && typeof vsSession.write === 'function') {
+          vsSession.write(redactTerminalOutput(chunk.toString('utf8')));
+        }
+        if (typeof options.onOutput === 'function') {
+          try { options.onOutput('stdout', redactTerminalOutput(chunk.toString('utf8'))); } catch (_) {}
+        }
         if (isServer && SERVER_READY_RX.test(procRecord.stdout)) {
           settleAsRunningServer();
         }
@@ -348,6 +375,12 @@ function executeCommand(command, options = {}) {
     if (child.stderr) {
       child.stderr.on('data', (chunk) => {
         procRecord.stderr = appendBounded(procRecord.stderr, chunk);
+        if (vsSession && typeof vsSession.write === 'function') {
+          vsSession.write(redactTerminalOutput(chunk.toString('utf8')));
+        }
+        if (typeof options.onOutput === 'function') {
+          try { options.onOutput('stderr', redactTerminalOutput(chunk.toString('utf8'))); } catch (_) {}
+        }
         if (isServer && SERVER_READY_RX.test(procRecord.stderr)) {
           settleAsRunningServer();
         }

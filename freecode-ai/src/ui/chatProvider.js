@@ -73,6 +73,13 @@ class ChatProvider {
             isAgent: true,
             message: 'Laven is working...'
           });
+        } else if (payload.type === 'terminalRunning' && payload.command) {
+          this.postMessage({
+            type: 'status',
+            status: 'thinking',
+            isAgent: true,
+            message: `Running: ${payload.command}`
+          });
         }
       });
     }
@@ -217,7 +224,8 @@ class ChatProvider {
         await this.handleUserMessage(message.text, {
           forceRoute: message.forceRoute,
           planOnly: message.planOnly,
-          saveReport: message.saveReport
+          saveReport: message.saveReport,
+          terminalPermissionMode: message.terminalPermissionMode
         });
         break;
 
@@ -573,6 +581,12 @@ class ChatProvider {
     if (trimmed === '/test-ratelimit' || trimmed === '/simulate-failover') {
       await this.handleSimulateFailover('Simulated HTTP 429: Too Many Requests (Rate limit reached)', 'Hello from failover test!');
       return;
+    }
+
+    if (options.terminalPermissionMode && this.agentController && typeof this.agentController.setTerminalPermissionMode === 'function') {
+      try {
+        await this.agentController.setTerminalPermissionMode(options.terminalPermissionMode);
+      } catch (_) {}
     }
 
     // 2. Local zero-LLM intent routing between Chat, Coding Agent, and Clarification
