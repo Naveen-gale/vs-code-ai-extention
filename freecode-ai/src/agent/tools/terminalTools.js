@@ -21,6 +21,42 @@ const SERVER_READY_RX = /(?:listening\s+on|started\s+server|running\s+(?:at|on)\
 
 const activeProcesses = new Map(); // processId -> record
 const taskTerminalSessions = new Map(); // taskId -> vscode.Terminal (if created)
+const executableCache = new Map(); // requestedExe -> resolvedExe
+
+function isExecutableAvailable(bin) {
+  try {
+    const res = spawnSync(bin, ['--version'], {
+      windowsHide: true,
+      timeout: 1500,
+      stdio: 'ignore'
+    });
+    return !(res.error && res.error.code === 'ENOENT');
+  } catch (_) {
+    return false;
+  }
+}
+
+function resolveExecutableAlias(exe) {
+  const base = String(exe || '').trim();
+  const lower = base.toLowerCase().replace(/\.exe$/, '');
+  if (!['python', 'python3', 'py'].includes(lower)) {
+    return base;
+  }
+  if (executableCache.has(lower)) {
+    return executableCache.get(lower);
+  }
+  const candidates = process.platform === 'win32'
+    ? (lower === 'python3' ? ['python3', 'python', 'py'] : [lower, 'python', 'py', 'python3'])
+    : (lower === 'python' ? ['python', 'python3'] : [lower, 'python3', 'python']);
+
+  for (const cand of candidates) {
+    if (isExecutableAvailable(cand)) {
+      executableCache.set(lower, cand);
+      return cand;
+    }
+  }
+  return base;
+}
 
 function killChildTree(child) {
   if (!child) return;
@@ -204,7 +240,7 @@ function executeCommand(command, options = {}) {
           env: { ...process.env }
         });
       } else {
-        const exe = policy.parsed.executable;
+        const exe = resolveExecutableAlias(policy.parsed.executable);
         const args = policy.parsed.args || [];
         const needsWinCmdShell = process.platform === 'win32' && /^(?:npm|npx|pnpm|yarn|pytest)$/i.test(policy.parsed.baseExecutable);
         if (needsWinCmdShell) {
@@ -328,6 +364,24 @@ function executeCommand(command, options = {}) {
       if (settled) return;
       settled = true;
       cleanupTimersAndListeners();
+      if (err && err.code === 'ENOENT') {
+        const msg = redactTerminalOutput(err.message || `Command not found: ${trimmed}`);
+        resolve({
+          command: trimmed,
+          workingDirectory: cwd,
+          exitCode: 127,
+          stdout: '',
+          stderr: msg,
+          output: msg,
+          timedOut: false,
+          cancelled: false,
+          commandNotFound: true,
+          runningInBackground: false,
+          processId,
+          durationMs: Date.now() - startedAt
+        });
+        return;
+      }
       reject(err);
     });
 

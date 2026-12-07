@@ -703,6 +703,28 @@ async function test(name, fn) {
     }
   });
 
+  await test('TEST 11: Windows python3 alias resolves to available python binary & unknown command returns exitCode 127 without crashing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-s4-py3-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'hello.py'), 'print("PY3_ALIAS_OK")\n', 'utf8');
+      const res = await executeCommand('python3 hello.py', {
+        workspaceRoot: dir,
+        approvalGranted: true
+      });
+      assert.strictEqual(res.exitCode, 0);
+      assert.ok(res.output.includes('PY3_ALIAS_OK'));
+
+      const missingRes = await executeCommand('nonexistent_laven_tool_xyz --help', {
+        workspaceRoot: dir,
+        approvalGranted: true
+      });
+      assert.strictEqual(missingRes.exitCode, 127);
+      assert.strictEqual(missingRes.commandNotFound, true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\n================================================================`);
   console.log(`TOTAL STAGE 04 TERMINAL & LOOP TESTS: ${passed + failed}`);
   console.log(`PASSED: ${passed}`);
