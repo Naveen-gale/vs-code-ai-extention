@@ -124,7 +124,7 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|write(?:\s+file)?|propose\s+(?:a\s+)?fix)\b/i.test(raw);
+  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|propose\s+(?:a\s+)?fix)\b/i.test(raw) || ((hasFileRef || hasWorkspaceRef || /\bwrite\s+(?:a\s+|the\s+)?file\b/i.test(raw)) && /\bwrite\b/i.test(raw));
   const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check)\b/i.test(raw);
   const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement|write|propose\s+(?:a\s+)?fix)\b/i.test(raw);
   const explicitCommandRequest = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|(?:(?:python3?|py|node)\s+)?[\w./-]+\.(?:py|js|cjs|mjs))|install\s+(?:the\s+)?dependencies|npm\s+(?:install|test|run\s+[\w:-]+)|pip\s+install|pytest\b|start\s+(?:the\s+)?(?:dev\s+)?server|build\s+(?:the\s+)?project)\b/i.test(raw) || (hasFileRef && /\brun\s+it\b/i.test(raw));
