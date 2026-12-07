@@ -476,6 +476,7 @@ class AgentController {
   async _invokeRoleWithProvider(task, roleInstance, roleContext, options = {}) {
     const excludedProviders = new Set();
     const attemptFailures = [];
+    let freeLlmSmartDowngraded = false;
     let attempt = 0;
     let maxAttempts = options.autoFallback === false ? 1 : 2;
     if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
@@ -509,9 +510,15 @@ class AgentController {
       let route;
       try {
         route = await this._resolveExecutionRoute({
-          preferredProviderId: attempt === 1 ? options.providerId : null,
+          preferredProviderId: attempt === 1
+            ? options.providerId
+            : (freeLlmSmartDowngraded && !excludedProviders.has(PROVIDERS.FREELLMAPI) ? PROVIDERS.FREELLMAPI : null),
           excludedProviders
         });
+        if (freeLlmSmartDowngraded && route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart') {
+          route.model = 'auto';
+          if (route.providerInstance) route.providerInstance.model = 'auto';
+        }
       } catch (routeErr) {
         if (!routeErr.stage) routeErr.stage = defaultStageForRole(roleInstance.roleName);
         if (attemptFailures.length > 0) {
@@ -590,6 +597,9 @@ class AgentController {
           err.code === 'EMPTY_PLAN_RESPONSE';
 
         if (isInternalParseOrPatchError) {
+          if (err.usage) {
+            this._recordTaskUsageSuccess(task, route.providerId, err.usage);
+          }
           err.stage = err.stage || 'response_parsing';
           err.providerId = route.providerId;
           err.providerName = route.providerName;
@@ -607,6 +617,22 @@ class AgentController {
           this.providerManager.setConnectionState(route.providerId, 'error');
         }
         this._recordTaskUsageFailure(task, route.providerId);
+
+        if (
+          route.providerId === PROVIDERS.FREELLMAPI &&
+          route.model === 'auto:smart' &&
+          classification.category === 'TIMEOUT' &&
+          !freeLlmSmartDowngraded
+        ) {
+          freeLlmSmartDowngraded = true;
+          maxAttempts += 1;
+          this._appendEvent(task, {
+            role: roleInstance.roleName,
+            eventType: 'provider_retry',
+            message: 'FreeLLMAPI (auto:smart) timed out. Retrying with FreeLLMAPI (auto).'
+          });
+          continue;
+        }
 
         excludedProviders.add(route.providerId);
         err.classification = err.classification || classification;
@@ -763,8 +789,16 @@ class AgentController {
       throw err;
     }
 
+    if (this._abortController) {
+      try {
+        this._abortController.abort();
+      } catch (_) {}
+      this._abortController = null;
+    }
+
     this._isExecuting = true;
     this._abortReason = null;
+    const taskStartedAt = Date.now();
 
     const effectiveWorkspaceRoot = options.workspaceRoot !== undefined ? options.workspaceRoot : this.workspaceRoot;
     const now = new Date().toISOString();
@@ -856,10 +890,67 @@ class AgentController {
         workspaceRoot: effectiveWorkspaceRoot
       });
     } finally {
+      if (task && task.usage) {
+        task.usage.elapsedMs = Date.now() - taskStartedAt;
+      }
       this._isExecuting = false;
       this._abortController = null;
       this._pendingApprovalWait = null;
     }
+  }
+
+  _shouldUsePlannerLlm(task, options = {}) {
+    if (options.planOnly === true || !task.workspaceRoot) return true;
+    if (options.usePlanner === true) return true;
+    if (options.previousInvestigation) return false;
+    if (options.investigationOnly === true || task.investigationOnly === true) return false;
+    const goal = String(task.originalGoal || task.goal || '');
+    const isComplexArchitectureTask = /\b(?:build\s+(?:a|an)\s+|create\s+(?:a|an)\s+.*\b(?:app|project|system|module|feature|service|dashboard)\b|architect|redesign|migrate|multi[- ]?file|refactor\s+(?:the\s+)?(?:entire|whole))\b/i.test(goal);
+    return isComplexArchitectureTask;
+  }
+
+  _buildDeterministicPlan(task, options = {}) {
+    const goal = String(task.originalGoal || task.goal || '').trim();
+    const prevFiles = options.previousInvestigation && Array.isArray(options.previousInvestigation.inspectedFiles)
+      ? options.previousInvestigation.inspectedFiles
+      : [];
+    const fileMatches = goal.match(/\b[\w./-]+\.(?:py|js|jsx|ts|tsx|json|html|css|md)\b/gi) || [];
+    const targetFiles = [...new Set([...fileMatches, ...prevFiles])].slice(0, 6);
+    const isReadOnly = Boolean(options.investigationOnly || task.investigationOnly);
+    return {
+      title: Planner.deriveTitle(goal),
+      summary: isReadOnly
+        ? `Inspect workspace files for: ${Planner.deriveTitle(goal)}`
+        : `Prepare minimal targeted fix for: ${Planner.deriveTitle(goal)}`,
+      nextStage: AGENT_STATES.INVESTIGATING,
+      shouldModify: !isReadOnly,
+      shouldRunTests: false,
+      runTestsFirst: false,
+      suggestedCommand: null,
+      targetFiles,
+      requiredWork: isReadOnly
+        ? ['Inspect relevant workspace files', 'Summarize findings']
+        : ['Inspect target file', 'Generate minimal patch', 'Await approval'],
+      steps: [
+        {
+          id: 'step_1',
+          stepNumber: 1,
+          title: 'Inspect relevant files',
+          role: 'Investigator',
+          description: 'Read target files and gather context.',
+          status: 'pending'
+        },
+        ...(!isReadOnly ? [{
+          id: 'step_2',
+          stepNumber: 2,
+          title: 'Prepare minimal patch',
+          role: 'Developer',
+          description: 'Generate targeted edit and validate syntax.',
+          status: 'pending'
+        }] : [])
+      ],
+      approvalNotes: 'User approval required before workspace edits.'
+    };
   }
 
   /**
@@ -873,53 +964,68 @@ class AgentController {
     const investigationOnly = options.investigationOnly === true || task.investigationOnly === true;
 
     // ------------------------------------------------------------------
-    // 1. PLANNER ROLE
+    // 1. PLANNER ROLE (Skipped for simple bug fixes & follow-ups)
     // ------------------------------------------------------------------
     if (!task.planningCompleted || !task.plan) {
-      const workspaceScan = workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null;
-      let planOutcome;
-      try {
-        planOutcome = await this._invokeRoleWithProvider(
-          task,
-          this.roleRegistry.get(AGENT_ROLES.PLANNER),
-          { goal: task.goal, workspaceScan },
-          options
-        );
-      } catch (err) {
-        return await this._failTask(task, err);
-      }
-
-      if (planOutcome.interrupted) {
-        return await this._saveAndBroadcast(task);
-      }
-
-      task.title = planOutcome.result.plan.title || task.title;
-      task.plan = planOutcome.result.plan;
-      task.planningCompleted = true;
-
-      this._appendEvent(task, {
-        stage: AGENT_STATES.PLANNING,
-        role: AGENT_ROLES.PLANNER,
-        eventType: 'identifying_work',
-        message: 'Plan prepared.',
-        details: `${task.plan.steps.length} planned step(s).`
-      });
-
-      // Stage 01 / Plan-only boundary OR missing workspace:
-      // Planning completion MUST NEVER be confused with overall task COMPLETED!
-      if (options.planOnly === true || !workspaceRoot) {
-        this.transitionTaskState(task, AGENT_STATES.WAITING_FOR_APPROVAL);
-        task.executionCompleted = false;
-        task.verificationSatisfied = false;
-        task.executionSummary.limitations.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
-        task.finalMessage = ReportGenerator.formatChatResponse(task);
+      if (!this._shouldUsePlannerLlm(task, options)) {
+        task.plan = this._buildDeterministicPlan(task, options);
+        task.title = task.plan.title || task.title;
+        task.planningCompleted = true;
+        task.usage.strategy = 'fast_path';
         this._appendEvent(task, {
-          stage: AGENT_STATES.WAITING_FOR_APPROVAL,
+          stage: AGENT_STATES.PLANNING,
           role: AGENT_ROLES.PLANNER,
-          eventType: 'waiting_for_approval',
-          message: 'Plan prepared. Workspace investigation and implementation are not yet completed.'
+          eventType: 'identifying_work',
+          message: 'Fast-path plan prepared (0 LLM calls).',
+          details: `${task.plan.steps.length} step(s).`
         });
-        return await this._saveAndBroadcast(task);
+      } else {
+        task.usage.strategy = 'planned';
+        const workspaceScan = workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null;
+        let planOutcome;
+        try {
+          planOutcome = await this._invokeRoleWithProvider(
+            task,
+            this.roleRegistry.get(AGENT_ROLES.PLANNER),
+            { goal: task.goal, workspaceScan },
+            options
+          );
+        } catch (err) {
+          return await this._failTask(task, err);
+        }
+
+        if (planOutcome.interrupted) {
+          return await this._saveAndBroadcast(task);
+        }
+
+        task.title = planOutcome.result.plan.title || task.title;
+        task.plan = planOutcome.result.plan;
+        task.planningCompleted = true;
+
+        this._appendEvent(task, {
+          stage: AGENT_STATES.PLANNING,
+          role: AGENT_ROLES.PLANNER,
+          eventType: 'identifying_work',
+          message: 'Plan prepared.',
+          details: `${task.plan.steps.length} planned step(s).`
+        });
+
+        // Stage 01 / Plan-only boundary OR missing workspace:
+        // Planning completion MUST NEVER be confused with overall task COMPLETED!
+        if (options.planOnly === true || !workspaceRoot) {
+          this.transitionTaskState(task, AGENT_STATES.WAITING_FOR_APPROVAL);
+          task.executionCompleted = false;
+          task.verificationSatisfied = false;
+          task.executionSummary.limitations.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
+          task.finalMessage = ReportGenerator.formatChatResponse(task);
+          this._appendEvent(task, {
+            stage: AGENT_STATES.WAITING_FOR_APPROVAL,
+            role: AGENT_ROLES.PLANNER,
+            eventType: 'waiting_for_approval',
+            message: 'Plan prepared. Workspace investigation and implementation are not yet completed.'
+          });
+          return await this._saveAndBroadcast(task);
+        }
       }
     }
 
@@ -1218,6 +1324,7 @@ class AgentController {
       task.applicationStatus = 'NOT_APPLIED';
       task.executionSummary.proposedFiles = patchSet.files.map(f => f.filePath);
       task.executionSummary.combinedDiff = patchSet.combinedDiff;
+      task.executionSummary.validationChecks = patchSet.validationChecks || [];
 
       const approvalId = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const { decision } = await this._requestApproval(task, {
@@ -1235,6 +1342,7 @@ class AgentController {
           reason: f.reason
         })),
         diffPreview: patchSet.combinedDiff,
+        validationChecks: patchSet.validationChecks || [],
         patchId: patchSet.patchId,
         patchFingerprint: patchSet.patchFingerprint,
         filePaths: patchSet.files.map(f => f.filePath),

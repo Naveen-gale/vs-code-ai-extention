@@ -56,8 +56,12 @@ function classifyIntent(text, options = {}) {
     previousTask.status === 'INVESTIGATION_COMPLETED' ||
     previousTask.status === 'WAITING_FOR_APPROVAL' ||
     previousTask.status === 'COMPLETED' ||
+    previousTask.status === 'CANCELLED' ||
     previousTask.pendingApproval ||
-    (previousTask.executionSummary && previousTask.executionSummary.inspectedFiles?.length)
+    (previousTask.executionSummary && (
+      previousTask.executionSummary.inspectedFiles?.length ||
+      previousTask.executionSummary.proposedFiles?.length
+    ))
   )) {
     return {
       route: IntentRoute.IMPLEMENT,

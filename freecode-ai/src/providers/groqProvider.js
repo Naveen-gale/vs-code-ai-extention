@@ -18,7 +18,10 @@ class GroqProvider {
    * @param {object} [config]
    */
   async complete(messages, config = {}) {
-    if (!this.apiKey) {
+    const cleanKey = typeof this.apiKey === 'string'
+      ? this.apiKey.trim().replace(/^Bearer\s+/i, '')
+      : '';
+    if (!cleanKey) {
       throw new Error('Groq API key is not configured. Please set your API key in Settings.');
     }
 
@@ -46,7 +49,7 @@ class GroqProvider {
     const data = await request(url, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${this.apiKey}`
+        Authorization: `Bearer ${cleanKey}`
       },
       body: JSON.stringify(body),
       signal: config.signal,

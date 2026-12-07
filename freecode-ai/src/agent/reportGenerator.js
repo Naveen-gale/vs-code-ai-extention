@@ -62,13 +62,26 @@ class ReportGenerator {
       }
       lines.push('\n**Status**\nFile not changed unless verified otherwise.');
     } else if (task.status === AGENT_STATES.WAITING_FOR_APPROVAL || task.status === AGENT_STATES.PAUSED || (task.planningCompleted && !task.executionCompleted)) {
-      lines.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
-      lines.push('\n**PATCH_GENERATED**\nWaiting for your approval.');
+      if (task.pendingApproval && task.pendingApproval.kind === 'file_edit') {
+        lines.push(`**Proposed Fix**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
+        lines.push('\n**Status**\nWaiting for your approval.');
+      } else {
+        lines.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
+        lines.push('\n**PATCH_GENERATED**\nWaiting for your approval.');
+      }
     } else if (task.status === AGENT_STATES.COMPLETED) {
       const touched = [...modified, ...created];
       if (touched.length > 0) {
         lines.push(`**Applied**\n${touched.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
         lines.push('\n**Verification**\nFile modification confirmed.');
+        const checks = Array.isArray(results.validationChecks) ? results.validationChecks : [];
+        for (const vc of checks) {
+          if (vc.checked && vc.valid) {
+            lines.push(`- \`${redactSecretsFromString(vc.filePath)}\`: Syntax validation passed (${vc.validator}).`);
+          } else if (vc.limitation) {
+            lines.push(`- \`${redactSecretsFromString(vc.filePath)}\`: ${redactSecretsFromString(vc.limitation)}`);
+          }
+        }
       } else {
         lines.push(`**Completed**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
       }
@@ -90,7 +103,16 @@ class ReportGenerator {
         lines.push(`- ${redactSecretsFromString(item)}`);
       }
 
-    } else if (task.status !== AGENT_STATES.INVESTIGATION_COMPLETED && task.planningCompleted && !task.executionCompleted && plan && Array.isArray(plan.steps) && plan.steps.length > 0) {
+    } else if (
+      task.status !== AGENT_STATES.INVESTIGATION_COMPLETED &&
+      task.status !== AGENT_STATES.FAILED &&
+      task.status !== AGENT_STATES.CANCELLED &&
+      task.planningCompleted &&
+      !task.executionCompleted &&
+      plan &&
+      Array.isArray(plan.steps) &&
+      plan.steps.length > 0
+    ) {
       lines.push('\n**Planned Steps**');
       plan.steps.forEach((step, idx) => {
         lines.push(`${idx + 1}. **${redactSecretsFromString(step.title)}** — ${redactSecretsFromString(step.description || '')}`);

@@ -38,35 +38,55 @@ const AGENT_ROLES = Object.freeze({
 });
 
 const DEVELOPER_SYSTEM_PROMPT = `You are Laven's backend Developer role.
-Given the task goal, plan, and inspected workspace files, propose precise code changes.
+Given the task goal, investigation findings, and line-numbered workspace files, propose minimal, accurate code changes.
 Strict rules:
-- Output ONLY valid JSON (no markdown outside JSON, no <think> blocks).
+- Output ONLY valid JSON (no markdown prose outside JSON, no <think> blocks).
 - Only include files that actually need changes to satisfy the task.
-- Every item in "changes" must provide complete, clean replacement content in "newContent".
-- If no file changes are needed (for instance, a pure code review/diagnostic with no edits required), return "changes": [] and populate "findings".
+- For existing files ("action": "modify"), PREFER targeted "edits" using 1-based "startLine", "endLine", exact "expectedText" (without line-number prefixes), and "replacementText".
+- Only use "newContent" when creating a new file ("action": "create") or when a localized edit is impossible (and include "fullRewriteReason").
+- Preserve all existing function signatures, public APIs, imports, comments, formatting, and unrelated code.
+- Do not invent functions, classes, imports, variables, or dependencies that do not exist.
+- If no file changes are needed, return "changes": [] and populate "findings".
 
 Schema:
 {
-  "summary": "Concise summary of proposed changes or findings",
+  "summary": "Concise explanation of the bug/problem and proposed fix",
   "findings": ["Optional review/bug findings"],
+  "assumptions": ["Optional assumptions or uncertainties"],
   "suggestedCommand": "Optional verification command such as npm test or null",
   "changes": [
     {
       "filePath": "relative/path/to/file.js",
       "action": "modify",
       "reason": "Why this edit is needed",
-      "newContent": "complete updated file contents"
+      "edits": [
+        {
+          "startLine": 2,
+          "endLine": 2,
+          "expectedText": "    return a - b",
+          "replacementText": "    return a + b"
+        }
+      ]
     }
   ]
 }`;
 
 function stripThinkingAndParseJson(rawText) {
-  const cleaned = String(rawText || '')
+  let cleaned = String(rawText || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
-    .replace(/^```(?:json)?\s*\r?\n?/i, '')
-    .replace(/\r?\n?```\s*$/i, '')
     .trim();
+
+  // Extract content from a fenced json/code block if present anywhere in the response
+  const fenceMatch = cleaned.match(/```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```/i);
+  if (fenceMatch && fenceMatch[1] && fenceMatch[1].trim().startsWith('{')) {
+    cleaned = fenceMatch[1].trim();
+  } else {
+    cleaned = cleaned
+      .replace(/^```(?:json)?\s*\r?\n?/i, '')
+      .replace(/\r?\n?```\s*$/i, '')
+      .trim();
+  }
 
   if (!cleaned) {
     const err = new Error('Provider returned an empty developer response.');
@@ -75,21 +95,62 @@ function stripThinkingAndParseJson(rawText) {
     throw err;
   }
 
+  let parsed = null;
   try {
-    return JSON.parse(cleaned);
+    parsed = JSON.parse(cleaned);
   } catch (_) {
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
     if (start !== -1 && end > start) {
       try {
-        return JSON.parse(cleaned.slice(start, end + 1));
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
       } catch (__) {}
     }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     const err = new Error('Developer returned malformed or non-JSON patch content.');
     err.code = 'RESPONSE_PARSE_ERROR';
     err.stage = 'response_parsing';
     throw err;
   }
+
+  return parsed;
+}
+
+function formatBoundedLineNumberedContext(file, searchHits = [], maxFileChars = 12000) {
+  const raw = String(file.content || '');
+  const lines = raw.split(/\r?\n/);
+  const numberedAll = lines.map((line, idx) => `${idx + 1}: ${line}`).join('\n');
+  if (numberedAll.length <= maxFileChars) {
+    return `--- FILE: ${file.filePath}${file.truncated ? ' (truncated)' : ''} ---\n${numberedAll}`;
+  }
+
+  // Prioritize header + windows around searchHits instead of blindly truncating the end
+  const fileHits = (searchHits || []).filter(h => h && h.filePath === file.filePath && Number.isInteger(h.line));
+  const ranges = [[1, Math.min(35, lines.length)]];
+  for (const hit of fileHits.slice(0, 5)) {
+    ranges.push([Math.max(1, hit.line - 30), Math.min(lines.length, hit.line + 30)]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const r of ranges) {
+    if (!merged.length || r[0] > merged[merged.length - 1][1] + 2) {
+      merged.push(r);
+    } else {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], r[1]);
+    }
+  }
+
+  const chunks = [];
+  let chars = 0;
+  for (const [start, end] of merged) {
+    const slice = lines.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join('\n');
+    if (chars + slice.length > maxFileChars && chunks.length > 0) break;
+    chunks.push(slice);
+    chars += slice.length;
+  }
+  return `--- FILE: ${file.filePath} (relevant excerpts of ${lines.length} lines) ---\n${chunks.join('\n... (omitted) ...\n')}`;
 }
 
 class BaseAgentRole {
@@ -193,9 +254,14 @@ class InvestigatorRole extends BaseAgentRole {
       .split(/[^a-z0-9_./-]+/)
       .filter((word) => word.length >= 3 && !stopWords.has(word));
 
+    const goalRawLower = String(taskContext.goal || '').toLowerCase();
     for (const file of allFiles) {
       const lower = file.toLowerCase();
-      const score = goalWords.reduce((total, word) => total + (lower.includes(word) ? 20 : 0), 0);
+      const base = path.basename(lower);
+      let score = goalWords.reduce((total, word) => total + (lower.includes(word) ? 20 : 0), 0);
+      if (base && goalRawLower.includes(base)) {
+        score += 80;
+      }
       if (score > 0) {
         addCandidate(file, score);
       }
@@ -244,9 +310,9 @@ class InvestigatorRole extends BaseAgentRole {
 
     const inspectedFiles = [];
     let totalContextChars = 0;
-    const maxContextChars = 24000;
+    const maxContextChars = 12000;
 
-    for (const rel of targetCandidates.slice(0, 6)) {
+    for (const rel of targetCandidates.slice(0, 5)) {
       if (totalContextChars >= maxContextChars) break;
       if (deps.signal && deps.signal.aborted) {
         const err = new Error('Workspace investigation was cancelled.');
@@ -256,7 +322,7 @@ class InvestigatorRole extends BaseAgentRole {
       }
       try {
         const readRes = fileTools.readWorkspaceFile(workspaceRoot, rel, {
-          maxBytes: Math.min(8000, maxContextChars - totalContextChars),
+          maxBytes: Math.min(3500, maxContextChars - totalContextChars),
           signal: deps.signal
         });
         inspectedFiles.push(readRes);
@@ -301,7 +367,7 @@ class InvestigatorRole extends BaseAgentRole {
       {
         systemPrompt: INVESTIGATOR_SYSTEM_PROMPT,
         model: deps.model || deps.providerInstance.model,
-        maxTokens: 300,
+        maxTokens: 800,
         temperature: 0.1,
         signal: deps.signal,
         taskType: 'agent'
@@ -351,14 +417,38 @@ class DeveloperRole extends BaseAgentRole {
     }
 
     const investigation = taskContext.investigation || {};
-    const inspectedText = (investigation.inspectedFiles || [])
-      .map(f => `--- FILE: ${f.filePath} ---\n${PromptBuilder.compactText(f.content)}`)
-      .join('\n\n');
+    const searchHits = Array.isArray(investigation.searchHits) ? investigation.searchHits : [];
+    const goalText = `${taskContext.originalGoal || ''} ${taskContext.goal || ''}`.toLowerCase();
+    const planTargets = new Set(
+      (taskContext.plan && Array.isArray(taskContext.plan.targetFiles) ? taskContext.plan.targetFiles : [])
+        .map(f => String(f || '').replace(/\\/g, '/'))
+    );
+
+    const inspectedFiles = Array.isArray(investigation.inspectedFiles) ? investigation.inspectedFiles : [];
+    const prioritizedFiles = [...inspectedFiles].sort((a, b) => {
+      const aNorm = String(a.filePath || '').replace(/\\/g, '/');
+      const bNorm = String(b.filePath || '').replace(/\\/g, '/');
+      const aScore = (goalText.includes(path.basename(aNorm).toLowerCase()) ? 100 : 0) + (planTargets.has(aNorm) ? 50 : 0);
+      const bScore = (goalText.includes(path.basename(bNorm).toLowerCase()) ? 100 : 0) + (planTargets.has(bNorm) ? 50 : 0);
+      return bScore - aScore;
+    });
+
+    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : 20000;
+    const inspectedBlocks = [];
+    let usedChars = 0;
+    for (const file of prioritizedFiles.slice(0, 6)) {
+      const block = formatBoundedLineNumberedContext(file, searchHits, Math.min(12000, Math.max(2000, maxContextChars - usedChars)));
+      if (usedChars + block.length > maxContextChars && inspectedBlocks.length > 0) break;
+      inspectedBlocks.push(block);
+      usedChars += block.length;
+    }
+    const inspectedText = inspectedBlocks.join('\n\n');
+
     const investigationSummary = String(
       investigation.summary || taskContext.investigationSummary || ''
     ).trim();
-    const searchEvidence = Array.isArray(investigation.searchHits) && investigation.searchHits.length > 0
-      ? investigation.searchHits
+    const searchEvidence = searchHits.length > 0
+      ? searchHits
         .slice(0, 15)
         .map(hit => `${hit.filePath}:${hit.line}: ${hit.preview}`)
         .join('\n')
@@ -373,63 +463,126 @@ class DeveloperRole extends BaseAgentRole {
       taskContext.goal && taskContext.originalGoal && taskContext.goal !== taskContext.originalGoal
         ? `Task context: ${taskContext.goal}`
         : '',
-      taskContext.plan ? `Plan summary: ${taskContext.plan.summary}` : '',
+      taskContext.plan && taskContext.plan.summary ? `Plan summary: ${taskContext.plan.summary}` : '',
       investigationSummary ? `Stage 02 investigation findings:\n${investigationSummary}` : '',
       searchEvidence ? `Search evidence:\n${searchEvidence}` : '',
       `Workspace files available: ${(investigation.files || []).slice(0, 40).join(', ')}`,
-      inspectedText ? `\nInspected File Contents:\n${inspectedText}` : '',
+      inspectedText ? `\nInspected File Contents (with 1-based line numbers):\n${inspectedText}` : '',
       errorContext
     ].filter(Boolean).join('\n');
 
-    const estInput = PromptBuilder.estimateTokenCount(DEVELOPER_SYSTEM_PROMPT + prompt);
-    const response = await providerInstance.complete(
-      [{ role: 'user', content: prompt }],
-      {
-        systemPrompt: DEVELOPER_SYSTEM_PROMPT,
-        model: deps.model || providerInstance.model,
-        maxTokens: 500,
-        temperature: 0.2,
-        signal: deps.signal,
-        taskType: 'agent'
-      }
-    );
-
-    const parsed = stripThinkingAndParseJson(response.text);
-    const changes = Array.isArray(parsed.changes) ? parsed.changes : [];
     const allowDelete = /\b(delete|remove)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
-    let patchSet;
-    try {
-      patchSet = changes.length > 0 && taskContext.workspaceRoot
-        ? editTools.preparePatchSet(changes, {
-          workspaceRoot: taskContext.workspaceRoot,
-          taskId: taskContext.taskId || null,
-          allowDelete
-        })
-        : { patchId: null, fileCount: 0, files: [], combinedDiff: '' };
-    } catch (patchErr) {
-      if (!patchErr.stage) {
-        patchErr.stage = 'patch_generation';
+    const allowRewrite = /\b(rewrite|replace\s+entire\s+file|regenerate\s+file)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
+    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || 2048);
+
+    const RETRYABLE_PATCH_CODES = new Set([
+      'RESPONSE_PARSE_ERROR',
+      'AMBIGUOUS_EXPECTED_TEXT',
+      'MALFORMED_LINE_RANGE',
+      'UNNECESSARY_FULL_REWRITE',
+      'SYNTAX_VALIDATION_FAILED',
+      'UNRELATED_CODE_REMOVED'
+    ]);
+
+    const messages = [{ role: 'user', content: prompt }];
+    let totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: false };
+    let lastError = null;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (deps.signal && deps.signal.aborted) {
+        const abortErr = new Error('Developer task was cancelled.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
       }
-      throw patchErr;
+
+      const estInput = PromptBuilder.estimateTokenCount(DEVELOPER_SYSTEM_PROMPT + messages.map(m => m.content).join('\n'));
+      const response = await providerInstance.complete(
+        messages,
+        {
+          systemPrompt: DEVELOPER_SYSTEM_PROMPT,
+          model: deps.model || providerInstance.model,
+          maxTokens,
+          temperature: 0.1,
+          signal: deps.signal,
+          taskType: 'agent'
+        }
+      );
+
+      const completionEst = PromptBuilder.estimateTokenCount((response && response.text) || '');
+      const u = response && response.usage && response.usage.totalTokens > 0
+        ? response.usage
+        : {
+          promptTokens: estInput,
+          completionTokens: completionEst,
+          totalTokens: estInput + completionEst,
+          isEstimated: true
+        };
+      totalUsage.promptTokens += u.promptTokens || 0;
+      totalUsage.completionTokens += u.completionTokens || 0;
+      totalUsage.totalTokens += u.totalTokens || 0;
+      totalUsage.isEstimated = totalUsage.isEstimated || Boolean(u.isEstimated);
+
+      try {
+        const parsed = stripThinkingAndParseJson(response ? response.text : '');
+        const rawChanges = Array.isArray(parsed.changes) ? parsed.changes : [];
+        // Deduplicate identical filePath entries if the model accidentally emitted the same file twice
+        const seenFiles = new Set();
+        const changes = [];
+        for (const ch of rawChanges) {
+          if (!ch || typeof ch !== 'object') {
+            changes.push(ch);
+            continue;
+          }
+          const norm = typeof ch.filePath === 'string' ? ch.filePath.replace(/\\/g, '/').replace(/^\.\//, '') : '';
+          if (norm && seenFiles.has(norm)) {
+            continue;
+          }
+          if (norm) seenFiles.add(norm);
+          changes.push(ch);
+        }
+
+        let patchSet;
+        try {
+          patchSet = changes.length > 0 && taskContext.workspaceRoot
+            ? editTools.preparePatchSet(changes, {
+              workspaceRoot: taskContext.workspaceRoot,
+              taskId: taskContext.taskId || null,
+              allowDelete,
+              allowRewrite
+            })
+            : { patchId: null, fileCount: 0, files: [], combinedDiff: '', validationChecks: [] };
+        } catch (patchErr) {
+          if (!patchErr.stage) {
+            patchErr.stage = 'patch_generation';
+          }
+          throw patchErr;
+        }
+
+        return {
+          summary: String(parsed.summary || '').trim(),
+          findings: Array.isArray(parsed.findings) ? parsed.findings : [],
+          assumptions: Array.isArray(parsed.assumptions) ? parsed.assumptions : [],
+          suggestedCommand: parsed.suggestedCommand ? String(parsed.suggestedCommand).trim() : null,
+          patchSet,
+          usage: totalUsage,
+          attempts: attempt
+        };
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2 && RETRYABLE_PATCH_CODES.has(err.code) && !(deps.signal && deps.signal.aborted)) {
+          messages.push({ role: 'assistant', content: String((response && response.text) || '').slice(0, 1500) });
+          messages.push({
+            role: 'user',
+            content: `Your previous response failed validation (${err.code}: ${err.message}). Return ONLY valid JSON with accurate 1-based line numbers and targeted "edits" matching the exact original lines.`
+          });
+          continue;
+        }
+        err.usage = totalUsage;
+        throw err;
+      }
     }
 
-    const completionEst = PromptBuilder.estimateTokenCount(response.text || '');
-    const usage = response.usage && response.usage.totalTokens > 0
-      ? response.usage
-      : {
-        promptTokens: estInput,
-        completionTokens: completionEst,
-        totalTokens: estInput + completionEst,
-        isEstimated: true
-      };
-
-    return {
-      summary: String(parsed.summary || '').trim(),
-      findings: Array.isArray(parsed.findings) ? parsed.findings : [],
-      suggestedCommand: parsed.suggestedCommand ? String(parsed.suggestedCommand).trim() : null,
-      patchSet,
-      usage
-    };
+    throw lastError;
   }
 }
 

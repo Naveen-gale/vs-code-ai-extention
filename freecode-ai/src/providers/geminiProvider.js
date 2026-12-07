@@ -48,13 +48,14 @@ class GeminiProvider {
    * @param {object} [config]
    */
   async complete(messages, config = {}) {
-    if (!this.apiKey) {
+    const cleanKey = typeof this.apiKey === 'string' ? this.apiKey.trim() : '';
+    if (!cleanKey) {
       throw new Error('Gemini API key is not configured. Please set your API key in Settings.');
     }
 
     const modelName = config.model || this.model;
     const cleanModel = modelName.startsWith('models/') ? modelName.replace('models/', '') : modelName;
-    const url = `${this.baseUrl}/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const url = `${this.baseUrl}/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(cleanKey)}`;
 
     // Extract any system prompt from config or messages array
     let systemText = config.systemPrompt || '';
@@ -90,8 +91,13 @@ class GeminiProvider {
     }, config.timeoutMs || 45000);
 
     const candidate = data?.candidates?.[0];
-    const textPart = candidate?.content?.parts?.[0]?.text;
-    const text = textPart !== undefined ? textPart : '';
+    const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+    const nonThoughtText = parts
+      .filter(p => p && !p.thought && typeof p.text === 'string')
+      .map(p => p.text)
+      .join('');
+    const fallbackText = parts[0]?.text;
+    const text = nonThoughtText || (typeof fallbackText === 'string' ? fallbackText : '');
 
     const usageMetadata = data?.usageMetadata;
     const promptTokens = usageMetadata?.promptTokenCount || 0;
