@@ -49,12 +49,13 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  const contextualImplementation = /^(?:please\s+)?(?:fix|apply|do|change|update|implement|correct|patch|modify|edit)\b/i.test(raw) ||
-    /^(?:fix\s+(?:this|it)|apply\s+(?:that|this|it)|do\s+(?:it|that)|change\s+(?:this|it)|update\s+(?:this|it)|implement\s+(?:it|that)|correct\s+(?:it|this)|patch\s+(?:it|this))\b/i.test(raw);
+  const contextualImplementation = /^(?:please\s+|also\s+|now\s+|then\s+)?(?:fix|apply|do|change|update|implement|correct|patch|modify|edit)\b/i.test(raw) ||
+    /^(?:fix\s+(?:this|it)|apply\s+(?:that|this|it|the\s+suggested\s+changes?)|do\s+(?:it|that)|change\s+(?:this|it)|update\s+(?:this|it)|implement\s+(?:it|that)|correct\s+(?:it|this)|patch\s+(?:it|this))\b/i.test(raw);
   if (contextualImplementation && previousTask && (
     previousTask.investigationCompleted ||
     previousTask.status === 'INVESTIGATION_COMPLETED' ||
     previousTask.status === 'WAITING_FOR_APPROVAL' ||
+    previousTask.status === 'COMPLETED' ||
     previousTask.pendingApproval ||
     (previousTask.executionSummary && previousTask.executionSummary.inspectedFiles?.length)
   )) {
@@ -65,10 +66,22 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  if (/^(?:approve|reject)\s+(?:the\s+)?changes?[\s!.?]*$/i.test(raw)) {
+  const approvalTextMatch = raw.match(/^(approve|reject)\s+(?:the\s+|that\s+|this\s+)?(?:proposed\s+|suggested\s+)?(?:changes?|patch)[\s!.?]*$/i);
+  if (approvalTextMatch) {
+    const decisionVerb = approvalTextMatch[1].toLowerCase();
     return previousTask?.pendingApproval
-      ? { route: IntentRoute.CHAT, reason: 'Approval commands are handled by the approval UI event', effectiveGoal: raw }
-      : { route: IntentRoute.CLARIFY, reason: 'No pending patch to approve or reject', effectiveGoal: raw, clarificationQuestion: 'There is no pending file change to approve or reject.' };
+      ? {
+        route: IntentRoute.CHAT,
+        approvalDecision: decisionVerb,
+        reason: 'Approval command handled against the active pending approval request',
+        effectiveGoal: raw
+      }
+      : {
+        route: IntentRoute.CLARIFY,
+        reason: 'No pending patch to approve or reject',
+        effectiveGoal: raw,
+        clarificationQuestion: 'There is no pending file change to approve or reject.'
+      };
   }
 
   // Handle reply to a previous clarification prompt
@@ -109,10 +122,12 @@ function classifyIntent(text, options = {}) {
 
   const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply)\b/i.test(raw);
   const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check)\b/i.test(raw);
+  const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement)\b/i.test(raw);
 
   if (
     explicitInvestigation &&
     (hasFileRef || hasWorkspaceRef || hasInvestigationTarget) &&
+    !explicitFindAndModify &&
     !/\bfind\s+and\s+fix\b/i.test(raw) &&
     !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch)\b/i.test(raw)
   ) {
@@ -132,7 +147,7 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  if (explicitImplementation && !explicitInvestigation && !hasCodeFence) {
+  if (explicitImplementation && (!explicitInvestigation || explicitFindAndModify) && !hasCodeFence) {
     return {
       route: IntentRoute.IMPLEMENT,
       reason: 'Explicit implementation request',

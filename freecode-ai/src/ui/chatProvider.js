@@ -584,6 +584,20 @@ class ChatProvider {
 
       this._pendingClarificationGoal = null;
 
+      if (decision.approvalDecision && this.agentController) {
+        const pending = this.agentController.getActiveTask()?.pendingApproval;
+        if (pending) {
+          try {
+            await this.agentController.submitApprovalDecision(pending.approvalId, decision.approvalDecision, pending.taskId);
+          } catch (err) {
+            this.postMessage({ type: 'agentApprovalCleared' });
+            this.postMessage({ type: 'status', status: 'error', message: err.message });
+          }
+          this.postMessage({ type: 'status', status: 'ready' });
+          return;
+        }
+      }
+
       if (decision.route === IntentRoute.AGENT) {
         const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed);
         await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
@@ -766,6 +780,7 @@ class ChatProvider {
 
       const task = await this.agentController.startTask(taskGoal, {
         workspaceRoot: options.workspaceRoot !== undefined ? options.workspaceRoot : this._getWorkspaceRoot(),
+        originalGoal: rawUserText,
         investigationOnly: options.investigationOnly === true || options.planOnly === true,
         planOnly: options.planOnly,
         saveReport: options.saveReport,

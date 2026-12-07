@@ -18,8 +18,15 @@ class OpenRouterProvider {
    * @param {object} [config]
    */
   async complete(messages, config = {}) {
-    if (!this.apiKey) {
-      throw new Error('OpenRouter API key is not configured. Please set your API key in Settings.');
+    const cleanKey = typeof this.apiKey === 'string'
+      ? this.apiKey.trim().replace(/^Bearer\s+/i, '')
+      : '';
+    if (!cleanKey) {
+      const err = new HttpError('OpenRouter API key is not configured. Please set your API key in Settings.', 401, {
+        code: 'MISSING_API_KEY'
+      });
+      err.code = 'MISSING_API_KEY';
+      throw err;
     }
 
     const modelName = config.model || this.model;
@@ -46,7 +53,7 @@ class OpenRouterProvider {
     const data = await request(url, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${this.apiKey}`,
+        Authorization: `Bearer ${cleanKey}`,
         'HTTP-Referer': 'https://github.com/freecode-ai/freecode-ai',
         'X-Title': 'FreeCode AI VSCode Extension'
       },
@@ -57,8 +64,19 @@ class OpenRouterProvider {
       maxResponseBytes: config.maxResponseBytes
     }, config.timeoutMs || 50000);
 
+    if (data && data.error) {
+      const errMsg = typeof data.error === 'string'
+        ? data.error
+        : (data.error.message || JSON.stringify(data.error));
+      const errCode = Number(data.error.code) || 400;
+      throw new HttpError(errMsg, errCode, data);
+    }
+
     const choice = data?.choices?.[0];
     const text = choice?.message?.content || '';
+    if (!choice || (choice.finish_reason === 'error' && !text.trim())) {
+      throw new HttpError('OpenRouter returned an empty or error completion payload.', 502, data);
+    }
 
     const usage = data?.usage;
     const promptTokens = usage?.prompt_tokens || 0;

@@ -89,6 +89,8 @@
   const btnStopAgent = document.getElementById('btn-stop-agent');
   const chatApprovalBar = document.getElementById('chat-approval-bar');
   const approvalBarTitle = document.getElementById('approval-bar-title');
+  const approvalSummary = document.getElementById('approval-summary');
+  const approvalFilesList = document.getElementById('approval-files-list');
   const approvalWarning = document.getElementById('approval-warning');
   const approvalCommandBox = document.getElementById('approval-command-box');
   const approvalDiffPreview = document.getElementById('approval-diff-preview');
@@ -681,6 +683,14 @@
     if (!chatApprovalBar) return;
     chatApprovalBar.style.display = 'none';
     if (approvalBarTitle) approvalBarTitle.textContent = '';
+    if (approvalSummary) {
+      approvalSummary.style.display = 'none';
+      approvalSummary.textContent = '';
+    }
+    if (approvalFilesList) {
+      approvalFilesList.style.display = 'none';
+      approvalFilesList.innerHTML = '';
+    }
     if (approvalWarning) {
       approvalWarning.style.display = 'none';
       approvalWarning.textContent = '';
@@ -706,13 +716,33 @@
     }
 
     if (approval.kind === 'file_edit') {
+      if (approvalSummary && approval.summary) {
+        approvalSummary.textContent = approval.summary;
+        approvalSummary.style.display = 'block';
+      }
+
+      if (approvalFilesList && Array.isArray(approval.files) && approval.files.length > 0) {
+        approvalFilesList.innerHTML = '';
+        approval.files.forEach((f) => {
+          const row = document.createElement('div');
+          row.className = 'approval-file-item';
+          const actionText = escapeHtml(f.action || 'modify');
+          const pathText = escapeHtml(f.filePath || '');
+          const reasonText = f.reason ? `<span class="approval-file-reason">— ${escapeHtml(f.reason)}</span>` : '';
+          row.innerHTML = `<span class="approval-file-action">${actionText}</span><span class="approval-file-path">${pathText}</span>${reasonText}`;
+          approvalFilesList.appendChild(row);
+        });
+        approvalFilesList.style.display = 'flex';
+      }
+
       if (approvalDiffPreview && approval.diffPreview) {
         approvalDiffPreview.innerHTML = renderDiffHtml(approval.diffPreview);
+        approvalDiffPreview.style.display = 'block';
       }
 
       const btnReview = document.createElement('button');
       btnReview.className = 'approval-btn';
-      btnReview.textContent = 'Review Changes';
+      btnReview.textContent = 'Hide Changes';
       btnReview.addEventListener('click', () => {
         if (approvalDiffPreview) {
           const isHidden = approvalDiffPreview.style.display === 'none';

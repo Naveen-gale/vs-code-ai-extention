@@ -15,6 +15,9 @@
  */
 
 const { PROVIDERS, PROVIDER_METADATA } = require('../config/providers');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { getDefaultModelId } = require('../config/modelRegistry');
 const { ProviderFactory } = require('../providers/providerFactory');
 const { ModelRouter } = require('../router/modelRouter');
@@ -38,10 +41,24 @@ const { PromptBuilder } = require('../chat/promptBuilder');
 
 const RECOVERABLE_CATEGORIES = new Set([
   'RATE_LIMIT',
+  'QUOTA_EXHAUSTED',
   'SERVER_ERROR',
   'NETWORK_ERROR',
-  'TIMEOUT'
+  'TIMEOUT',
+  'INVALID_API_KEY',
+  'PERMISSION_DENIED',
+  'MODEL_NOT_FOUND'
 ]);
+
+const STAGE_LABELS = Object.freeze({
+  planning: 'planning',
+  investigation: 'workspace investigation',
+  provider_request: 'provider request',
+  response_parsing: 'response parsing',
+  patch_generation: 'patch generation',
+  approval: 'approval',
+  file_modification: 'file modification'
+});
 
 class AgentController {
   /**
@@ -458,8 +475,24 @@ class AgentController {
    */
   async _invokeRoleWithProvider(task, roleInstance, roleContext, options = {}) {
     const excludedProviders = new Set();
+    const attemptFailures = [];
     let attempt = 0;
-    const maxAttempts = options.autoFallback === false ? 1 : 2;
+    let maxAttempts = options.autoFallback === false ? 1 : 2;
+    if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
+      try {
+        const chain = await this.fallbackManager.getPriorityChain();
+        if (Array.isArray(chain) && chain.length > 1) {
+          maxAttempts = Math.min(chain.length, 4);
+        }
+      } catch (_) {}
+    }
+
+    const defaultStageForRole = (roleName) => {
+      if (roleName === AGENT_ROLES.PLANNER) return 'planning';
+      if (roleName === AGENT_ROLES.INVESTIGATOR) return 'investigation';
+      return 'provider_request';
+    };
+
     const isInterrupted = () => (
       this._abortReason === 'pause' ||
       this._abortReason === 'cancel' ||
@@ -473,10 +506,19 @@ class AgentController {
         return { interrupted: true };
       }
 
-      const route = await this._resolveExecutionRoute({
-        preferredProviderId: attempt === 1 ? options.providerId : null,
-        excludedProviders
-      });
+      let route;
+      try {
+        route = await this._resolveExecutionRoute({
+          preferredProviderId: attempt === 1 ? options.providerId : null,
+          excludedProviders
+        });
+      } catch (routeErr) {
+        if (!routeErr.stage) routeErr.stage = defaultStageForRole(roleInstance.roleName);
+        if (attemptFailures.length > 0) {
+          routeErr.attemptFailures = attemptFailures;
+        }
+        throw routeErr;
+      }
 
       if (isInterrupted()) {
         return { interrupted: true };
@@ -540,6 +582,21 @@ class AgentController {
           return { interrupted: true };
         }
 
+        const isInternalParseOrPatchError =
+          err.stage === 'response_parsing' ||
+          err.stage === 'patch_generation' ||
+          err.code === 'RESPONSE_PARSE_ERROR' ||
+          err.code === 'INVALID_PATCH_JSON' ||
+          err.code === 'EMPTY_PLAN_RESPONSE';
+
+        if (isInternalParseOrPatchError) {
+          err.stage = err.stage || 'response_parsing';
+          err.providerId = route.providerId;
+          err.providerName = route.providerName;
+          err.model = route.model;
+          throw err;
+        }
+
         let classification = { category: 'UNKNOWN', retryAfterSeconds: null, message: err.message };
         if (this.quotaManager) {
           classification = await this.quotaManager.recordFailure(route.providerId, route.model, err, err.headers || null);
@@ -553,11 +610,29 @@ class AgentController {
 
         excludedProviders.add(route.providerId);
         err.classification = err.classification || classification;
+        err.stage = err.stage || defaultStageForRole(roleInstance.roleName);
+        err.providerId = route.providerId;
+        err.providerName = route.providerName;
+        err.model = route.model;
+
+        attemptFailures.push({
+          providerId: route.providerId,
+          providerName: route.providerName,
+          model: route.model,
+          category: classification.category,
+          rawMessage: redactSecretsFromString(err.message || '')
+        });
+        err.attemptFailures = attemptFailures;
 
         const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category);
         if (attempt < maxAttempts && isRecoverable && this.fallbackManager) {
-          const next = await this.fallbackManager.getNextProvider(route.providerId);
-          if (next && !excludedProviders.has(next.id)) {
+          const chain = await this.fallbackManager.getPriorityChain();
+          const next = chain.find(item =>
+            item.id !== route.providerId &&
+            !excludedProviders.has(item.id) &&
+            !item.isCoolingDown
+          );
+          if (next) {
             this._appendEvent(task, {
               role: roleInstance.roleName,
               eventType: 'provider_retry',
@@ -574,7 +649,10 @@ class AgentController {
         throw err;
       }
     }
-    throw new Error('Exhausted provider execution attempts.');
+    const exhaustedErr = new Error('All configured AI provider attempts failed.');
+    exhaustedErr.attemptFailures = attemptFailures;
+    exhaustedErr.stage = defaultStageForRole(roleInstance.roleName);
+    throw exhaustedErr;
   }
 
   /**
@@ -704,6 +782,7 @@ class AgentController {
     const task = {
       id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       goal: trimmedGoal,
+      originalGoal: redactSecretsFromString((options.originalGoal || goal || '').trim()) || trimmedGoal,
       title: Planner.deriveTitle(trimmedGoal),
       status: AGENT_STATES.IDLE,
       pausedFromState: null,
@@ -910,6 +989,18 @@ class AgentController {
       return await this._saveAndBroadcast(task);
     }
 
+    if (investigation) {
+      task.investigationSummary = investigation.summary || task.investigationSummary || '';
+      task.investigationContext = {
+        summary: task.investigationSummary,
+        inspectedFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
+        relevantFiles: investigation.files || [],
+        searchHits: (investigation.searchHits || []).slice(0, 30)
+      };
+      task.executionSummary.inspectedFiles = (investigation.inspectedFiles || []).map(f => f.filePath);
+      task.executionSummary.searchHits = (investigation.searchHits || []).slice(0, 30);
+    }
+
     if (investigationOnly) {
       task.investigationCompleted = true;
       task.investigationSummary = investigation.summary || '';
@@ -955,6 +1046,12 @@ class AgentController {
     let devFindings = [];
     let latestPatchSet = null;
     let suggestedCommand = task.plan.suggestedCommand || null;
+    let appliedVerification = false;
+    const terminalEnabled = Boolean(
+      this.toolRegistry &&
+      this.toolRegistry.stagePolicy &&
+      this.toolRegistry.stagePolicy.allowTerminalExecution === true
+    );
 
     // Helper for running an approved terminal command safely
     const runApprovalGatedCommand = async (cmd) => {
@@ -1026,10 +1123,10 @@ class AgentController {
     };
 
     // ------------------------------------------------------------------
-    // 3. INITIAL DIAGNOSTIC RUN (if user asked to run project/tests first)
+    // 3. INITIAL DIAGNOSTIC RUN (if terminal enabled and requested first)
     // ------------------------------------------------------------------
     const diagnosticCmd = suggestedCommand || (investigation.testDiscovery && investigation.testDiscovery.command);
-    if (task.plan.runTestsFirst && diagnosticCmd) {
+    if (terminalEnabled && task.plan.runTestsFirst && diagnosticCmd) {
       testResult = await runApprovalGatedCommand(diagnosticCmd);
       if (testResult && testResult.interrupted) {
         return await this._saveAndBroadcast(task);
@@ -1043,8 +1140,10 @@ class AgentController {
     // ------------------------------------------------------------------
     // 4. DEVELOPER ROLE + FILE MODIFICATION APPROVAL GATE
     // ------------------------------------------------------------------
+    const explicitFixGoal = /\b(fix|repair|modify|edit|patch|implement|update|correct)\b/i.test(task.originalGoal || task.goal || '');
     const needsDeveloperPass = Boolean(
       task.plan.shouldModify ||
+      explicitFixGoal ||
       (testResult && testResult.executed && !testResult.passed)
     );
 
@@ -1080,7 +1179,10 @@ class AgentController {
         task,
         this.roleRegistry.get(AGENT_ROLES.DEVELOPER),
         {
+          taskId: task.id,
           goal: task.goal,
+          originalGoal: task.originalGoal || task.goal,
+          investigationSummary: task.investigationSummary || '',
           plan: task.plan,
           workspaceRoot,
           investigation: developerInvestigation,
@@ -1123,6 +1225,7 @@ class AgentController {
         taskId: task.id,
         kind: 'file_edit',
         title: `Laven wants to modify ${patchSet.fileCount} file${patchSet.fileCount === 1 ? '' : 's'}.`,
+        summary: task.executionSummary.summary || (task.plan && task.plan.summary) || task.title,
         fileCount: patchSet.fileCount,
         files: patchSet.files.map(f => ({
           filePath: f.filePath,
@@ -1155,17 +1258,23 @@ class AgentController {
       }
 
       // Apply approved patch batch through PermissionManager + ToolRegistry
-      this.permissionManager.assertFileApproval(task.id, patchSet.patchId);
-      this.transitionTaskState(task, AGENT_STATES.APPLYING_CHANGES);
-      const applyResult = await this.toolRegistry.executeTool(
-        'applyPatch',
-        { workspaceRoot, patchSet },
-        {
-          approvalGranted: true,
-          taskId: task.id,
-          approvedPatchId: patchSet.patchId
-        }
-      );
+      let applyResult;
+      try {
+        this.permissionManager.assertFileApproval(task.id, patchSet.patchId);
+        this.transitionTaskState(task, AGENT_STATES.APPLYING_CHANGES);
+        applyResult = await this.toolRegistry.executeTool(
+          'applyPatch',
+          { workspaceRoot, patchSet },
+          {
+            approvalGranted: true,
+            taskId: task.id,
+            approvedPatchId: patchSet.patchId
+          }
+        );
+      } catch (applyErr) {
+        if (!applyErr.stage) applyErr.stage = 'file_modification';
+        throw applyErr;
+      }
 
       task.applicationStatus = 'APPLIED';
       task.executionSummary.filesCreated.push(...applyResult.filesCreated);
@@ -1175,10 +1284,31 @@ class AgentController {
         task.executionSummary.changesSummary.push(devData.summary);
       }
 
+      // Verify actual file contents on disk match approved patch contents
+      for (const patchedFile of patchSet.files) {
+        if (patchedFile.action === 'delete') continue;
+        const absTarget = path.resolve(workspaceRoot, patchedFile.filePath);
+        if (!fs.existsSync(absTarget)) {
+          const verifyErr = new Error(`Expected patched file "${patchedFile.filePath}" does not exist after apply.`);
+          verifyErr.code = 'FILE_VERIFICATION_FAILED';
+          verifyErr.stage = 'file_modification';
+          throw verifyErr;
+        }
+        const actualDiskContent = fs.readFileSync(absTarget, 'utf8');
+        const actualHash = crypto.createHash('sha256').update(actualDiskContent, 'utf8').digest('hex');
+        if (actualHash !== patchedFile.newContentHash) {
+          const verifyErr = new Error(`File "${patchedFile.filePath}" on disk did not match approved content after apply.`);
+          verifyErr.code = 'FILE_VERIFICATION_FAILED';
+          verifyErr.stage = 'file_modification';
+          throw verifyErr;
+        }
+      }
+      appliedVerification = true;
+
       return { interrupted: false, applied: true, rejected: false };
     };
 
-    if (needsDeveloperPass && (!testResult || !testResult.passed || task.plan.shouldModify)) {
+    if (needsDeveloperPass && (!testResult || !testResult.passed || task.plan.shouldModify || explicitFixGoal)) {
       let devStatus;
       try {
         devStatus = await runDeveloperAndApproveEdits();
@@ -1215,6 +1345,7 @@ class AgentController {
     });
 
     const shouldRunVerification = Boolean(
+      terminalEnabled &&
       testerCheck.recommendedCommand &&
       (task.plan.shouldRunTests || hasAppliedEdits || /\b(test|run|diagnose|verify)\b/i.test(task.goal)) &&
       (!testResult || hasAppliedEdits)
@@ -1260,13 +1391,16 @@ class AgentController {
 
     const reviewOutcome = await this.roleRegistry.get(AGENT_ROLES.REVIEWER).execute({
       goal: task.goal,
+      originalGoal: task.originalGoal || task.goal,
       plan: task.plan,
       filesModified: task.executionSummary.filesModified,
       filesCreated: task.executionSummary.filesCreated,
       filesDeleted: task.executionSummary.filesDeleted,
       testResult: task.executionSummary.testResult,
       editsRejected,
-      findings: devFindings
+      findings: devFindings,
+      terminalEnabled,
+      appliedVerification
     });
 
     task.executionCompleted = Boolean(reviewOutcome.executionCompleted);
@@ -1308,10 +1442,70 @@ class AgentController {
     return await this._saveAndBroadcast(task);
   }
 
+  _formatUserFacingError(task, err, category, stage) {
+    const stageLabel = STAGE_LABELS[stage] || stage || 'execution';
+    const providerName = err.providerName || task.providerName || task.provider || 'the configured AI provider';
+    const modelName = err.model || task.model || 'default model';
+    const providerLabel = modelName ? `${providerName} (${modelName})` : providerName;
+    const attempts = Array.isArray(err.attemptFailures) ? err.attemptFailures : [];
+
+    if (attempts.length > 1) {
+      const details = attempts
+        .map(a => `${a.providerName || a.providerId} (${a.model || 'default'}): ${a.category}`)
+        .join('; ');
+      return `All configured AI providers failed during ${stageLabel} (${details}). Verify your API keys, selected models, or network connection in the Providers tab.`;
+    }
+
+    if (stage === 'response_parsing' || category === 'RESPONSE_PARSE_ERROR' || category === 'INVALID_PATCH_JSON' || category === 'EMPTY_PLAN_RESPONSE') {
+      return `Received a malformed or empty response from ${providerLabel} during ${stageLabel}; no files were modified.`;
+    }
+    if (stage === 'patch_generation') {
+      return `Could not prepare a safe file patch during ${stageLabel} (${redactSecretsFromString(err.code || 'invalid patch')}); no files were modified.`;
+    }
+    if (stage === 'file_modification') {
+      return `Could not safely apply the approved changes during ${stageLabel} (${redactSecretsFromString(err.code || 'patch failed')}).`;
+    }
+    if (stage === 'approval') {
+      return `Approval check failed during ${stageLabel}; no files were modified.`;
+    }
+
+    switch (category) {
+      case 'INVALID_API_KEY':
+      case 'MISSING_API_KEY':
+        return `Authentication failed for ${providerLabel} during ${stageLabel}. The provider rejected the saved credentials (account not found or invalid API key). Update your API key in the Providers tab or configure a fallback provider.`;
+      case 'MODEL_NOT_FOUND':
+        return `The selected model "${modelName}" is unavailable on ${providerName} during ${stageLabel}. Select a different model in the Providers tab.`;
+      case 'PERMISSION_DENIED':
+        return `Access was denied by ${providerLabel} during ${stageLabel}. Verify your account permissions or model access in the Providers tab.`;
+      case 'RATE_LIMIT':
+      case 'QUOTA_EXHAUSTED':
+      case 'QUOTA_OR_MODE_BLOCKED':
+        return `Rate limit or quota reached on ${providerLabel} during ${stageLabel}. Wait for the cooldown to clear or switch providers.`;
+      case 'TIMEOUT':
+        return `The request to ${providerLabel} timed out during ${stageLabel}. Try again or switch to another provider.`;
+      case 'NETWORK_ERROR':
+        return `Could not reach ${providerLabel} during ${stageLabel} due to a network or connection error.`;
+      case 'NO_PROVIDER_CONFIGURED':
+        return 'No AI provider is configured. Open the Providers tab to configure one before running tasks.';
+      default:
+        return `The provider request to ${providerLabel} failed during ${stageLabel}. Check your provider configuration in the Providers tab.`;
+    }
+  }
+
   async _failTask(task, err, classification = null) {
     const cls = classification || err.classification || {};
     const category = cls.category || err.code || 'PROVIDER_ERROR';
-    const message = redactSecretsFromString(err.message || 'Task execution failed.');
+    const rawDiagnostic = redactSecretsFromString(err.message || 'Task execution failed.');
+    const inferredStage = err.stage || (
+      task.status === AGENT_STATES.INVESTIGATING ? 'investigation'
+        : task.status === AGENT_STATES.PLANNING ? 'planning'
+          : task.status === AGENT_STATES.APPLYING_CHANGES ? 'file_modification'
+            : task.status === AGENT_STATES.WAITING_FOR_APPROVAL ? 'approval'
+              : 'provider_request'
+    );
+    const userMessage = this._formatUserFacingError(task, err, category, inferredStage);
+
+    console.error(`Laven Agent failure [${inferredStage}/${category}]: ${rawDiagnostic}`);
 
     if (task.status !== AGENT_STATES.FAILED && isValidTransition(task.status, AGENT_STATES.FAILED)) {
       this.transitionTaskState(task, AGENT_STATES.FAILED);
@@ -1322,7 +1516,9 @@ class AgentController {
     task.activeRole = null;
     task.pendingApproval = null;
     task.verificationSatisfied = false;
-    task.error = message;
+    task.failureStage = inferredStage;
+    task.diagnosticError = rawDiagnostic;
+    task.error = userMessage;
     task.errorCategory = category;
     if (task.approvalStatus === 'APPROVED' && task.applicationStatus !== 'APPLIED') {
       task.applicationStatus = 'PATCH_FAILED';
@@ -1334,8 +1530,8 @@ class AgentController {
       stage: AGENT_STATES.FAILED,
       role: null,
       eventType: 'error',
-      message: `Reporting error: ${message}`,
-      details: `Category: ${category}`
+      message: userMessage,
+      details: `Stage: ${inferredStage} | Category: ${category} | Diagnostic: ${rawDiagnostic}`
     });
 
     return await this._saveAndBroadcast(task);
