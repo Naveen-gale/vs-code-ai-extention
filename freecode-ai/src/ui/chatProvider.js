@@ -519,7 +519,12 @@ class ChatProvider {
     const state = await this.chatController.getState();
     this.postMessage({
       type: 'stateUpdated',
-      state
+      state: {
+        ...state,
+        terminalPermissionMode: this.agentController && typeof this.agentController.getTerminalPermissionMode === 'function'
+          ? this.agentController.getTerminalPermissionMode()
+          : 'manual'
+      }
     });
   }
 

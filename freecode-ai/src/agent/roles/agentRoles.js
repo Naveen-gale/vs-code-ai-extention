@@ -310,9 +310,9 @@ class InvestigatorRole extends BaseAgentRole {
 
     const inspectedFiles = [];
     let totalContextChars = 0;
-    const maxContextChars = 12000;
+    const maxContextChars = 6000;
 
-    for (const rel of targetCandidates.slice(0, 5)) {
+    for (const rel of targetCandidates.slice(0, 3)) {
       if (totalContextChars >= maxContextChars) break;
       if (deps.signal && deps.signal.aborted) {
         const err = new Error('Workspace investigation was cancelled.');
@@ -322,7 +322,7 @@ class InvestigatorRole extends BaseAgentRole {
       }
       try {
         const readRes = fileTools.readWorkspaceFile(workspaceRoot, rel, {
-          maxBytes: Math.min(3500, maxContextChars - totalContextChars),
+          maxBytes: Math.min(2500, maxContextChars - totalContextChars),
           signal: deps.signal
         });
         inspectedFiles.push(readRes);
@@ -354,12 +354,10 @@ class InvestigatorRole extends BaseAgentRole {
     )).join('\n\n');
     const prompt = [
       `User request:\n${redactWorkspaceContent(taskContext.goal || '')}`,
-      `Workspace files (${allFiles.length} listed; showing at most 60):\n${allFiles.slice(0, 60).join('\n') || '(empty workspace)'}`,
-      `Folders (${(scan.directories || []).length} listed; showing at most 40):\n${(scan.directories || []).slice(0, 40).join('\n') || '(no subfolders)'}`,
-      `Package metadata:\n${scan.packageJson ? JSON.stringify(scan.packageJson, null, 2) : 'No package.json metadata detected.'}`,
-      `Search evidence:\n${searchHits.slice(0, 30).map((hit) => `${hit.filePath}:${hit.line}: ${hit.preview}`).join('\n') || 'No matching lines found.'}`,
-      `Inspected file contents:\n${fileContext || 'No eligible source files could be read.'}`,
-      `Test discovery:\n${testDiscovery.hasTests ? `${testDiscovery.source || 'Detected'}: ${testDiscovery.command || 'test files found'}` : 'No test command or test files detected.'}`
+      `Files (${allFiles.length}):\n${allFiles.slice(0, 30).join('\n') || '(empty)'}`,
+      `Search hits:\n${searchHits.slice(0, 10).map((hit) => `${hit.filePath}:${hit.line}: ${hit.preview}`).join('\n') || 'None'}`,
+      `Contents:\n${fileContext || 'None'}`,
+      `Tests: ${testDiscovery.hasTests ? (testDiscovery.command || 'found') : 'none'}`
     ].join('\n\n');
 
     const response = await deps.providerInstance.complete(
@@ -367,7 +365,7 @@ class InvestigatorRole extends BaseAgentRole {
       {
         systemPrompt: INVESTIGATOR_SYSTEM_PROMPT,
         model: deps.model || deps.providerInstance.model,
-        maxTokens: 800,
+        maxTokens: 450,
         temperature: 0.1,
         signal: deps.signal,
         taskType: 'agent'
@@ -433,11 +431,11 @@ class DeveloperRole extends BaseAgentRole {
       return bScore - aScore;
     });
 
-    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : 20000;
+    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : 8000;
     const inspectedBlocks = [];
     let usedChars = 0;
-    for (const file of prioritizedFiles.slice(0, 6)) {
-      const block = formatBoundedLineNumberedContext(file, searchHits, Math.min(12000, Math.max(2000, maxContextChars - usedChars)));
+    for (const file of prioritizedFiles.slice(0, 3)) {
+      const block = formatBoundedLineNumberedContext(file, searchHits, Math.min(5000, Math.max(1500, maxContextChars - usedChars)));
       if (usedChars + block.length > maxContextChars && inspectedBlocks.length > 0) break;
       inspectedBlocks.push(block);
       usedChars += block.length;
@@ -446,16 +444,16 @@ class DeveloperRole extends BaseAgentRole {
 
     const investigationSummary = String(
       investigation.summary || taskContext.investigationSummary || ''
-    ).trim();
+    ).trim().slice(0, 1200);
     const searchEvidence = searchHits.length > 0
       ? searchHits
-        .slice(0, 15)
+        .slice(0, 8)
         .map(hit => `${hit.filePath}:${hit.line}: ${hit.preview}`)
         .join('\n')
       : '';
 
     const errorContext = taskContext.lastFailureOutput
-      ? `\n\nLatest command/test failure output:\n${taskContext.lastFailureOutput.slice(-2500)}`
+      ? `\n\nLatest failure/output:\n${taskContext.lastFailureOutput.slice(-1500)}`
       : '';
 
     const prompt = [
@@ -463,17 +461,17 @@ class DeveloperRole extends BaseAgentRole {
       taskContext.goal && taskContext.originalGoal && taskContext.goal !== taskContext.originalGoal
         ? `Task context: ${taskContext.goal}`
         : '',
-      taskContext.plan && taskContext.plan.summary ? `Plan summary: ${taskContext.plan.summary}` : '',
-      investigationSummary ? `Stage 02 investigation findings:\n${investigationSummary}` : '',
-      searchEvidence ? `Search evidence:\n${searchEvidence}` : '',
-      `Workspace files available: ${(investigation.files || []).slice(0, 40).join(', ')}`,
-      inspectedText ? `\nInspected File Contents (with 1-based line numbers):\n${inspectedText}` : '',
+      taskContext.plan && taskContext.plan.summary ? `Plan: ${taskContext.plan.summary}` : '',
+      investigationSummary ? `Investigation:\n${investigationSummary}` : '',
+      searchEvidence ? `Hits:\n${searchEvidence}` : '',
+      `Files: ${(investigation.files || []).slice(0, 20).join(', ')}`,
+      inspectedText ? `\nFile Contents (1-based lines):\n${inspectedText}` : '',
       errorContext
     ].filter(Boolean).join('\n');
 
     const allowDelete = /\b(delete|remove)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
     const allowRewrite = /\b(rewrite|replace\s+entire\s+file|regenerate\s+file)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
-    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || 2048);
+    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || 1024);
 
     const RETRYABLE_PATCH_CODES = new Set([
       'RESPONSE_PARSE_ERROR',

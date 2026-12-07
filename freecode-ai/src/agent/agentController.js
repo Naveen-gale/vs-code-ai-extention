@@ -1382,10 +1382,11 @@ class AgentController {
     // ------------------------------------------------------------------
     const explicitFixGoal = Boolean(
       (options.previousInvestigation && !investigationOnly) ||
-      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(task.originalGoal || task.goal || '')
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix|write(?:\s+file)?|create)\b/i.test(task.originalGoal || task.goal || '')
     );
+    const wantsCreateOrWriteFirst = /\b(?:write(?:\s+file)?|create)\b/i.test(goalText) && plannedLoopCommands.length > 0;
     const needsDeveloperPass = Boolean(
-      plannedLoopCommands.length === 0 && (
+      (plannedLoopCommands.length === 0 || wantsCreateOrWriteFirst) && (
         task.plan.shouldModify ||
         explicitFixGoal ||
         (testResult && testResult.executed && !testResult.passed)

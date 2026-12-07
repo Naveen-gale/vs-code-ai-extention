@@ -768,6 +768,67 @@ async function test(name, fn) {
     }
   });
 
+  await test('TEST 13: Create test2.py + run it in Full Access prompts only for file_edit, auto-runs python test2.py, and shows output in finalMessage', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-s4-create-run-'));
+    try {
+      const stack = await createStack(dir, {
+        create: () => ({
+          providerId: PROVIDERS.OPENROUTER,
+          complete: async (_msgs, cfg) => {
+            if (cfg && cfg.systemPrompt && cfg.systemPrompt.includes('Developer role')) {
+              return {
+                text: JSON.stringify({
+                  summary: 'Create test2.py to print sum of numbers.',
+                  changes: [{
+                    filePath: 'test2.py',
+                    action: 'create',
+                    newContent: 'numbers = [10, 20, 30]\nprint("SUM_OUT:", sum(numbers))\n'
+                  }]
+                }),
+                usage: { totalTokens: 35 }
+              };
+            }
+            return { text: '{}', usage: { totalTokens: 10 } };
+          }
+        })
+      });
+
+      await stack.chatProvider.handleMessage({ command: 'setTerminalPermissionMode', mode: 'full_access' });
+      assert.strictEqual(stack.agentController.getTerminalPermissionMode(), 'full_access');
+
+      let termPrompted = false;
+      let filePrompted = false;
+      stack.agentController.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval) {
+          if (evt.approval.kind === 'terminal') termPrompted = true;
+          if (evt.approval.kind === 'file_edit') {
+            filePrompted = true;
+            setImmediate(() => {
+              stack.chatProvider.handleMessage({
+                command: 'agentDecision',
+                approvalId: evt.approval.approvalId,
+                taskId: evt.approval.taskId,
+                decision: 'approve'
+              });
+            });
+          }
+        }
+      });
+
+      await stack.chatProvider.handleMessage({
+        command: 'sendMessage',
+        text: 'test2.py can you write file sum of numbers and run it'
+      });
+      const task = stack.agentController.getActiveTask();
+      assert.strictEqual(filePrompted, true, 'Stage 03 file creation must still require approval');
+      assert.strictEqual(termPrompted, false, 'Full Access must NOT prompt for python test2.py');
+      assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
+      assert.ok(task.finalMessage.includes('SUM_OUT: 60'), 'Final reply must include actual command stdout');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\n================================================================`);
   console.log(`TOTAL STAGE 04 TERMINAL & LOOP TESTS: ${passed + failed}`);
   console.log(`PASSED: ${passed}`);

@@ -2047,6 +2047,9 @@
           currentActiveModel = null;
           updateHeaderPill(null, null, null);
         }
+        if (msg.state && msg.state.terminalPermissionMode) {
+          applyPermissionModeUi(msg.state.terminalPermissionMode);
+        }
         break;
       }
 
