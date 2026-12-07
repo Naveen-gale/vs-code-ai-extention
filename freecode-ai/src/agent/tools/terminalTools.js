@@ -1,25 +1,124 @@
 'use strict';
 
 /**
- * Approval-Gated Terminal Execution Tool for Laven Coding Agent.
- * NEVER spawns a shell command unless `approvalGranted === true`.
- * Supports AbortSignal cancellation and bounded stdout/stderr capture.
+ * Approval-Gated Terminal Execution & Process Management Engine for Laven Stage 04.
+ * - NEVER spawns a command unless `approvalGranted === true`.
+ * - Enforces CommandPolicy (workspace containment, injection blocking, secret redaction).
+ * - Tracks task-owned child processes, long-running dev servers, timeouts, and cancellation.
+ * - Integrates safely with VS Code Terminal APIs without touching unrelated user terminals.
  */
 
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
+const vscode = require('vscode');
+const {
+  evaluateCommandPolicy,
+  redactTerminalOutput,
+  isLongRunningServerCommand
+} = require('./commandPolicy');
 
 const MAX_OUTPUT_CHARS = 24000;
+const SERVER_READY_RX = /(?:listening\s+on|started\s+server|running\s+(?:at|on)\s+https?:|local:\s*https?:|ready\s+in\s+\d+|compiled\s+successfully|serving\s+http)/i;
+
+const activeProcesses = new Map(); // processId -> record
+const taskTerminalSessions = new Map(); // taskId -> vscode.Terminal (if created)
+
+function killChildTree(child) {
+  if (!child) return;
+  if (child.pid && process.platform === 'win32') {
+    try {
+      const res = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        timeout: 3000
+      });
+      if (res && res.status === 0) {
+        try { if (typeof child.kill === 'function') child.kill(); } catch (_) {}
+        return;
+      }
+    } catch (_) {}
+  }
+  try {
+    if (typeof child.kill === 'function') child.kill('SIGTERM');
+  } catch (_) {}
+}
+
+function getOrCreateTerminalSession(taskId, options = {}) {
+  if (!taskId) return null;
+  if (taskTerminalSessions.has(taskId)) {
+    return taskTerminalSessions.get(taskId);
+  }
+  if (
+    options.useVscodeTerminal !== false &&
+    vscode &&
+    vscode.window &&
+    typeof vscode.window.createTerminal === 'function'
+  ) {
+    const term = vscode.window.createTerminal({
+      name: `Laven Task`,
+      cwd: options.workspaceRoot || undefined
+    });
+    taskTerminalSessions.set(taskId, term);
+    return term;
+  }
+  return null;
+}
+
+function getTaskProcesses(taskId) {
+  const list = [];
+  for (const proc of activeProcesses.values()) {
+    if (!taskId || proc.taskId === taskId) {
+      list.push({
+        processId: proc.processId,
+        taskId: proc.taskId,
+        command: proc.command,
+        workingDirectory: proc.workingDirectory,
+        startedAt: proc.startedAt,
+        isServer: proc.isServer,
+        running: !proc.exited,
+        exitCode: proc.exitCode
+      });
+    }
+  }
+  return list;
+}
+
+function stopProcess(processId) {
+  const proc = activeProcesses.get(processId);
+  if (!proc) return false;
+  if (!proc.exited) {
+    proc.stoppedByUser = true;
+    killChildTree(proc.child);
+    proc.exited = true;
+  }
+  activeProcesses.delete(processId);
+  return true;
+}
+
+function stopTaskProcesses(taskId) {
+  if (!taskId) return 0;
+  let stopped = 0;
+  for (const [procId, proc] of activeProcesses.entries()) {
+    if (proc.taskId === taskId) {
+      if (!proc.exited) {
+        proc.stoppedByUser = true;
+        killChildTree(proc.child);
+        proc.exited = true;
+      }
+      activeProcesses.delete(procId);
+      stopped++;
+    }
+  }
+  if (taskTerminalSessions.has(taskId)) {
+    // Only release our reference; do not destroy if user might inspect terminal
+    taskTerminalSessions.delete(taskId);
+  }
+  return stopped;
+}
 
 /**
- * Execute a shell command inside `workspaceRoot` ONLY when explicitly approved.
+ * Execute a command inside the authorized workspace ONLY when explicitly approved.
  * @param {string} command
  * @param {object} options
- * @param {string} options.workspaceRoot
- * @param {boolean} options.approvalGranted
- * @param {AbortSignal} [options.signal]
- * @param {number} [options.timeoutMs=45000]
- * @param {Function} [options.spawnFn]
- * @returns {Promise<{ command: string, exitCode: number|null, stdout: string, stderr: string, output: string, timedOut: boolean, cancelled: boolean, durationMs: number }>}
+ * @returns {Promise<object>}
  */
 function executeCommand(command, options = {}) {
   if (options.approvalGranted !== true) {
@@ -33,21 +132,64 @@ function executeCommand(command, options = {}) {
     return Promise.reject(new Error('Terminal command cannot be empty.'));
   }
 
-  const cwd = options.workspaceRoot || process.cwd();
-  const timeoutMs = options.timeoutMs || 45000;
+  const policy = evaluateCommandPolicy(trimmed, {
+    workspaceRoot: options.workspaceRoot || null,
+    workingDirectory: options.workingDirectory || null,
+    permissionMode: options.permissionMode || 'manual'
+  });
+
+  if (policy.blocked) {
+    const err = new Error(policy.blockReason || 'Command blocked by Stage 04 security policy.');
+    err.code = 'SECURITY_POLICY_BLOCKED';
+    err.blockCode = policy.blockCode;
+    return Promise.reject(err);
+  }
+
+  const cwd = options.workspaceRoot ? policy.workingDirectory : (options.workingDirectory || process.cwd());
+  const taskId = options.taskId || null;
+  const isServer = Boolean(options.isServer || policy.isLongRunning || isLongRunningServerCommand(policy.parsed.effectiveCommand));
+
+  // Prevent duplicate server processes for the same task & command
+  if (isServer && taskId) {
+    for (const existing of activeProcesses.values()) {
+      if (existing.taskId === taskId && existing.isServer && !existing.exited && existing.command === trimmed) {
+        return Promise.resolve({
+          command: trimmed,
+          workingDirectory: cwd,
+          exitCode: 0,
+          stdout: existing.stdout,
+          stderr: existing.stderr,
+          output: redactTerminalOutput(existing.stdout || existing.stderr || 'Development server is already running.'),
+          timedOut: false,
+          cancelled: false,
+          runningInBackground: true,
+          alreadyRunning: true,
+          processId: existing.processId,
+          durationMs: 0
+        });
+      }
+    }
+  }
+
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 45000;
+  const serverStartupWaitMs = Number.isFinite(options.serverStartupWaitMs) ? options.serverStartupWaitMs : 2500;
   const runSpawn = options.spawnFn || spawn;
   const startedAt = Date.now();
+  const processId = `proc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   return new Promise((resolve, reject) => {
     if (options.signal && options.signal.aborted) {
       resolve({
         command: trimmed,
+        workingDirectory: cwd,
         exitCode: null,
         stdout: '',
         stderr: '',
         output: 'Command cancelled before execution.',
         timedOut: false,
         cancelled: true,
+        runningInBackground: false,
+        processId,
         durationMs: 0
       });
       return;
@@ -55,49 +197,125 @@ function executeCommand(command, options = {}) {
 
     let child;
     try {
-      child = runSpawn(trimmed, {
-        cwd,
-        shell: true,
-        env: { ...process.env }
-      });
+      if (options.spawnFn) {
+        child = runSpawn(trimmed, {
+          cwd,
+          shell: true,
+          env: { ...process.env }
+        });
+      } else {
+        const exe = policy.parsed.executable;
+        const args = policy.parsed.args || [];
+        const needsWinCmdShell = process.platform === 'win32' && /^(?:npm|npx|pnpm|yarn|pytest)$/i.test(policy.parsed.baseExecutable);
+        if (needsWinCmdShell) {
+          child = runSpawn(policy.parsed.effectiveCommand, {
+            cwd,
+            shell: true,
+            windowsHide: true,
+            env: { ...process.env }
+          });
+        } else {
+          // Argument-based process execution without shell interpolation
+          child = runSpawn(exe, args, {
+            cwd,
+            shell: false,
+            windowsHide: true,
+            env: { ...process.env }
+          });
+        }
+      }
     } catch (err) {
       reject(err);
       return;
     }
 
-    let stdout = '';
-    let stderr = '';
+    const procRecord = {
+      processId,
+      taskId,
+      command: trimmed,
+      workingDirectory: cwd,
+      child,
+      startedAt,
+      isServer,
+      stdout: '',
+      stderr: '',
+      exited: false,
+      exitCode: null,
+      stoppedByUser: false
+    };
+    activeProcesses.set(processId, procRecord);
+
     let settled = false;
     let timedOut = false;
     let cancelled = false;
+    let serverReadyTimer = null;
 
     const appendBounded = (buf, chunk) => {
       const next = buf + chunk.toString('utf8');
       return next.length > MAX_OUTPUT_CHARS ? next.slice(-MAX_OUTPUT_CHARS) : next;
     };
 
-    if (child.stdout) {
-      child.stdout.on('data', (chunk) => { stdout = appendBounded(stdout, chunk); });
-    }
-    if (child.stderr) {
-      child.stderr.on('data', (chunk) => { stderr = appendBounded(stderr, chunk); });
-    }
-
-    const cleanup = () => {
+    const cleanupTimersAndListeners = () => {
       clearTimeout(timer);
+      if (serverReadyTimer) clearTimeout(serverReadyTimer);
       if (options.signal && onAbort) {
         options.signal.removeEventListener('abort', onAbort);
       }
     };
 
+    const settleAsRunningServer = () => {
+      if (settled || procRecord.exited) return;
+      settled = true;
+      cleanupTimersAndListeners();
+      const combined = redactTerminalOutput([procRecord.stdout.trim(), procRecord.stderr.trim()].filter(Boolean).join('\n'));
+      resolve({
+        command: trimmed,
+        workingDirectory: cwd,
+        exitCode: 0,
+        stdout: redactTerminalOutput(procRecord.stdout),
+        stderr: redactTerminalOutput(procRecord.stderr),
+        output: combined || 'Development server started and is running.',
+        timedOut: false,
+        cancelled: false,
+        runningInBackground: true,
+        processId,
+        durationMs: Date.now() - startedAt
+      });
+    };
+
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        procRecord.stdout = appendBounded(procRecord.stdout, chunk);
+        if (isServer && SERVER_READY_RX.test(procRecord.stdout)) {
+          settleAsRunningServer();
+        }
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        procRecord.stderr = appendBounded(procRecord.stderr, chunk);
+        if (isServer && SERVER_READY_RX.test(procRecord.stderr)) {
+          settleAsRunningServer();
+        }
+      });
+    }
+
+    if (isServer) {
+      serverReadyTimer = setTimeout(() => {
+        settleAsRunningServer();
+      }, serverStartupWaitMs);
+    }
+
     const timer = setTimeout(() => {
+      if (settled) return;
       timedOut = true;
-      try { child.kill(); } catch (_) {}
+      killChildTree(child);
     }, timeoutMs);
 
     const onAbort = () => {
       cancelled = true;
-      try { child.kill(); } catch (_) {}
+      procRecord.stoppedByUser = true;
+      killChildTree(child);
     };
 
     if (options.signal) {
@@ -105,25 +323,35 @@ function executeCommand(command, options = {}) {
     }
 
     child.on('error', (err) => {
+      procRecord.exited = true;
+      activeProcesses.delete(processId);
       if (settled) return;
       settled = true;
-      cleanup();
+      cleanupTimersAndListeners();
       reject(err);
     });
 
     child.on('close', (code) => {
+      procRecord.exited = true;
+      procRecord.exitCode = code !== undefined && code !== null ? code : (cancelled ? 130 : 1);
+      activeProcesses.delete(processId);
       if (settled) return;
       settled = true;
-      cleanup();
-      const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
+      cleanupTimersAndListeners();
+      const stdoutRedacted = redactTerminalOutput(procRecord.stdout);
+      const stderrRedacted = redactTerminalOutput(procRecord.stderr);
+      const combined = [stdoutRedacted.trim(), stderrRedacted.trim()].filter(Boolean).join('\n');
       resolve({
         command: trimmed,
-        exitCode: code !== undefined && code !== null ? code : (cancelled ? 130 : 1),
-        stdout,
-        stderr,
+        workingDirectory: cwd,
+        exitCode: procRecord.exitCode,
+        stdout: stdoutRedacted,
+        stderr: stderrRedacted,
         output: combined,
         timedOut,
         cancelled,
+        runningInBackground: false,
+        processId,
         durationMs: Date.now() - startedAt
       });
     });
@@ -131,10 +359,18 @@ function executeCommand(command, options = {}) {
 }
 
 const terminalTools = {
-  executeCommand
+  executeCommand,
+  stopProcess,
+  stopTaskProcesses,
+  getTaskProcesses,
+  getOrCreateTerminalSession
 };
 
 module.exports = {
   terminalTools,
-  executeCommand
+  executeCommand,
+  stopProcess,
+  stopTaskProcesses,
+  getTaskProcesses,
+  getOrCreateTerminalSession
 };

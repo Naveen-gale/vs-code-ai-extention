@@ -10,6 +10,10 @@
   const emptyState = document.getElementById('empty-state');
   const promptInput = document.getElementById('prompt-input');
   const sendBtn = document.getElementById('btn-send');
+  const attachFileBtn = document.getElementById('btn-attach-file');
+  const permissionModeBtn = document.getElementById('btn-permission-mode');
+  const permissionModeMenu = document.getElementById('permission-mode-menu');
+  const permissionModeOptions = permissionModeMenu ? permissionModeMenu.querySelectorAll('.permission-mode-option') : [];
   const newChatBtn = document.getElementById('btn-new-chat');
   const clearChatBtn = document.getElementById('btn-clear-chat');
   const typingIndicator = document.getElementById('typing-indicator');
@@ -114,7 +118,85 @@
   // State
   let currentActiveProvider = null;
   let currentActiveModel = null;
+  let currentPermissionMode = 'manual';
   let modalTargetProvider = null;
+
+  const PERMISSION_MODE_LABELS = {
+    manual: 'Manual (Confirm every command)',
+    workspace_auto: 'Workspace Auto (Safe workspace commands)',
+    full_access: 'Full Access (Broad workspace execution; high-risk confirmed)'
+  };
+
+  function applyPermissionModeUi(mode) {
+    const validMode = PERMISSION_MODE_LABELS[mode] ? mode : 'manual';
+    currentPermissionMode = validMode;
+    if (permissionModeBtn) {
+      permissionModeBtn.dataset.mode = validMode;
+      const label = PERMISSION_MODE_LABELS[validMode];
+      permissionModeBtn.title = `Terminal Permission: ${label}`;
+      permissionModeBtn.setAttribute('aria-label', `Terminal permission mode: ${label}`);
+    }
+    permissionModeOptions.forEach((opt) => {
+      const isSelected = opt.dataset.mode === validMode;
+      opt.classList.toggle('active', isSelected);
+      opt.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+    });
+  }
+
+  function setPermissionMenuOpen(open) {
+    if (!permissionModeMenu || !permissionModeBtn) return;
+    permissionModeMenu.style.display = open ? 'flex' : 'none';
+    permissionModeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      const activeOpt = permissionModeMenu.querySelector('.permission-mode-option.active') || permissionModeOptions[0];
+      if (activeOpt) activeOpt.focus();
+    }
+  }
+
+  if (permissionModeBtn && permissionModeMenu) {
+    permissionModeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = permissionModeMenu.style.display === 'flex';
+      setPermissionMenuOpen(!isOpen);
+    });
+    permissionModeOptions.forEach((opt, idx) => {
+      opt.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = opt.dataset.mode;
+        applyPermissionModeUi(mode);
+        setPermissionMenuOpen(false);
+        if (vscode) {
+          vscode.postMessage({ command: 'setTerminalPermissionMode', mode });
+        }
+        permissionModeBtn.focus();
+      });
+      opt.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          setPermissionMenuOpen(false);
+          permissionModeBtn.focus();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          permissionModeOptions[(idx + 1) % permissionModeOptions.length].focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          permissionModeOptions[(idx - 1 + permissionModeOptions.length) % permissionModeOptions.length].focus();
+        }
+      });
+    });
+    document.addEventListener('click', (e) => {
+      if (permissionModeMenu.style.display === 'flex' && !permissionModeMenu.contains(e.target) && e.target !== permissionModeBtn) {
+        setPermissionMenuOpen(false);
+      }
+    });
+  }
+
+  if (attachFileBtn) {
+    attachFileBtn.addEventListener('click', () => {
+      if (vscode) {
+        vscode.postMessage({ command: 'attachActiveFile' });
+      }
+    });
+  }
   let cachedProvidersList = [];
   let modalModels = [];
   let cachedChatHistory = [];
@@ -786,15 +868,19 @@
       approvalBarActions.appendChild(btnReject);
     } else if (approval.kind === 'terminal') {
       if (approvalCommandBox) {
-        approvalCommandBox.textContent = approval.command || '';
+        const cwdLine = approval.workingDirectory ? `cwd: ${approval.workingDirectory}\n` : '';
+        approvalCommandBox.textContent = `${cwdLine}${approval.command || ''}`;
         approvalCommandBox.style.display = 'block';
       }
-      if (approvalWarning && (approval.isDestructive || approval.isSensitive)) {
+      if (approvalWarning) {
         const warns = Array.isArray(approval.warnings) && approval.warnings.length > 0
           ? approval.warnings.join('; ')
-          : 'Potentially destructive or sensitive command.';
-        approvalWarning.textContent = `⚠️ Warning: ${warns}`;
-        approvalWarning.style.display = 'block';
+          : '';
+        if (approval.isDestructive || approval.isSensitive || warns) {
+          const prefix = (approval.isDestructive || approval.isSensitive) ? '⚠️ High-Risk: ' : 'Risk: ';
+          approvalWarning.textContent = `${prefix}${warns || 'Command requires confirmation.'}`;
+          approvalWarning.style.display = 'block';
+        }
       }
 
       const btnAllowOnce = document.createElement('button');
@@ -1898,6 +1984,10 @@
           renderChatHistory(msg.state.chatHistory);
         }
 
+        if (msg.state && msg.state.terminalPermissionMode) {
+          applyPermissionModeUi(msg.state.terminalPermissionMode);
+        }
+
         if (msg.state && msg.state.pendingApproval) {
           renderApprovalPrompt(msg.state.pendingApproval);
         } else {
@@ -1905,6 +1995,19 @@
         }
         break;
       }
+
+      case 'terminalPermissionModeUpdated':
+        applyPermissionModeUi(msg.mode);
+        break;
+
+      case 'attachFileReference':
+        if (promptInput && msg.filePath) {
+          const ref = msg.filePath;
+          const cur = promptInput.value;
+          promptInput.value = cur ? `${cur.trimEnd()} ${ref} ` : `${ref} `;
+          promptInput.focus();
+        }
+        break;
 
       case 'chatHistoryUpdated':
         renderChatHistory(msg.history);

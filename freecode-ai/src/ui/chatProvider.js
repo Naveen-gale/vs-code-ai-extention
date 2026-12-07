@@ -152,6 +152,25 @@ class ChatProvider {
         }
         break;
 
+      case 'setTerminalPermissionMode':
+        if (this.agentController && typeof this.agentController.setTerminalPermissionMode === 'function') {
+          const mode = await this.agentController.setTerminalPermissionMode(message.mode);
+          this.postMessage({ type: 'terminalPermissionModeUpdated', mode });
+        }
+        break;
+
+      case 'attachActiveFile': {
+        const wsRoot = this._getWorkspaceRoot();
+        const activeDoc = vscode && vscode.window && vscode.window.activeTextEditor
+          ? vscode.window.activeTextEditor.document
+          : null;
+        if (activeDoc && activeDoc.uri && activeDoc.uri.fsPath) {
+          const rel = wsRoot ? path.relative(wsRoot, activeDoc.uri.fsPath).replace(/\\/g, '/') : path.basename(activeDoc.uri.fsPath);
+          this.postMessage({ type: 'attachFileReference', filePath: rel });
+        }
+        break;
+      }
+
       case 'stopAgentTask':
       case 'cancelAgentTask':
         if (this.agentController) {
@@ -461,6 +480,9 @@ class ChatProvider {
       type: 'init',
       state: {
         ...state,
+        terminalPermissionMode: this.agentController && typeof this.agentController.getTerminalPermissionMode === 'function'
+          ? this.agentController.getTerminalPermissionMode()
+          : 'manual',
         messages: this.chatController ? this.chatController.getMessages() : [],
         models,
         chatHistory: (this.chatController && typeof this.chatController.getHistorySummary === 'function')
@@ -599,7 +621,8 @@ class ChatProvider {
       }
 
       if (decision.route === IntentRoute.AGENT) {
-        const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed);
+        const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed) &&
+          !/\b(?:install|build|startup\s+errors?|dev\s+server|test\.py|hf_test\.py)\b/i.test(trimmed);
         await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
           workspaceRoot: wsRoot,
           investigationOnly: readOnlyAgentRequest,
