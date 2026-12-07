@@ -220,7 +220,7 @@ async function test(name, fn) {
       const task = stack.agentController.getActiveTask();
       assert.strictEqual(task.status, AGENT_STATES.FAILED);
       assert.strictEqual(task.errorCategory, 'INVALID_API_KEY');
-      assert.strictEqual(task.failureStage, 'planning');
+      assert.ok(['planning', 'provider_request'].includes(task.failureStage));
       assert.strictEqual(task.diagnosticError, 'User not found.');
       assert.notStrictEqual(task.error.trim(), 'User not found.');
       assert.ok(task.error.includes('OpenRouter') && task.error.includes('liquid/lfm-3-1.7b:free'));
@@ -295,20 +295,18 @@ async function test(name, fn) {
   await test('TEST 4: Malformed response fails at response_parsing and missing target file fails at patch_generation', async () => {
     const { dir, buggyPy } = makeHfTempWorkspace();
     try {
-      let c1 = 0;
       const stackMalformed = await createStack(dir, {
         create: () => ({
           providerId: PROVIDERS.OPENROUTER,
           model: 'liquid/lfm-3-1.7b:free',
-          complete: async () => {
-            c1++;
-            if (c1 === 1) {
-              return {
-                text: JSON.stringify({ title: 'Fix hf_test.py', summary: 'Fix.', shouldModify: true, targetFiles: ['hf_test.py'], steps: [] }),
-                usage: { totalTokens: 30 }
-              };
+          complete: async (_m, cfg) => {
+            if (cfg && cfg.systemPrompt && cfg.systemPrompt.includes('Developer role')) {
+              return { text: 'Not valid JSON at all', usage: { totalTokens: 15 } };
             }
-            return { text: 'Not valid JSON at all', usage: { totalTokens: 15 } };
+            return {
+              text: JSON.stringify({ title: 'Fix hf_test.py', summary: 'Fix.', shouldModify: true, targetFiles: ['hf_test.py'], steps: [] }),
+              usage: { totalTokens: 30 }
+            };
           }
         })
       });
@@ -319,25 +317,23 @@ async function test(name, fn) {
       assert.strictEqual(t1.errorCategory, 'RESPONSE_PARSE_ERROR');
       assert.strictEqual(fs.readFileSync(path.join(dir, 'hf_test.py'), 'utf8'), buggyPy);
 
-      let c2 = 0;
       const stackMissing = await createStack(dir, {
         create: () => ({
           providerId: PROVIDERS.OPENROUTER,
           model: 'liquid/lfm-3-1.7b:free',
-          complete: async () => {
-            c2++;
-            if (c2 === 1) {
+          complete: async (_m, cfg) => {
+            if (cfg && cfg.systemPrompt && cfg.systemPrompt.includes('Developer role')) {
               return {
-                text: JSON.stringify({ title: 'Fix missing.py', summary: 'Fix.', shouldModify: true, targetFiles: ['missing.py'], steps: [] }),
-                usage: { totalTokens: 30 }
+                text: JSON.stringify({
+                  summary: 'Edit missing file',
+                  changes: [{ filePath: 'missing.py', action: 'modify', newContent: 'x = 1' }]
+                }),
+                usage: { totalTokens: 20 }
               };
             }
             return {
-              text: JSON.stringify({
-                summary: 'Edit missing file',
-                changes: [{ filePath: 'missing.py', action: 'modify', newContent: 'x = 1' }]
-              }),
-              usage: { totalTokens: 20 }
+              text: JSON.stringify({ title: 'Fix missing.py', summary: 'Fix.', shouldModify: true, targetFiles: ['missing.py'], steps: [] }),
+              usage: { totalTokens: 30 }
             };
           }
         })

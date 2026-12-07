@@ -44,8 +44,11 @@ class FreeLLMAPIProvider {
   }
 
   _headers(extraHeaders = {}) {
+    const cleanKey = typeof this.apiKey === 'string'
+      ? this.apiKey.trim().replace(/^Bearer\s+/i, '')
+      : '';
     return {
-      'Authorization': `Bearer ${this.apiKey}`,
+      'Authorization': `Bearer ${cleanKey}`,
       'Accept': 'application/json',
       'Content-Type': 'application/json',
       ...extraHeaders
@@ -116,7 +119,7 @@ class FreeLLMAPIProvider {
       onResponseHeaders: config.onResponseHeaders,
       onResponseParsed: config.onResponseParsed,
       maxResponseBytes: config.maxResponseBytes
-    }, config.timeoutMs || 45000);
+    }, config.timeoutMs || 90000);
 
     const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
     const finishReason = choice?.finish_reason || 'stop';

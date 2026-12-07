@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const vscode = require('vscode');
 const { resolveSafeWorkspacePath, SENSITIVE_FILE_RX, isSupportedTextFile } = require('./fileTools');
+const { validateProposedFileContent } = require('./codeValidator');
 const crypto = require('crypto');
 const { TextDecoder } = require('util');
 
@@ -62,9 +63,8 @@ function applyTargetedEdits(oldContent, edits) {
 
   const lineEnding = oldContent.includes('\r\n') ? '\r\n' : '\n';
   const lines = oldContent.split(/\r?\n/);
-  const replacementLines = [...lines];
 
-  for (const edit of edits) {
+  const validated = edits.map((edit) => {
     if (!edit || typeof edit !== 'object') {
       const err = new Error('Targeted edits must be objects.');
       err.code = 'MALFORMED_PATCH';
@@ -73,7 +73,7 @@ function applyTargetedEdits(oldContent, edits) {
     const startLine = edit.startLine;
     const endLine = edit.endLine;
     if (!Number.isInteger(startLine) || !Number.isInteger(endLine) ||
-        startLine < 1 || endLine < startLine || endLine > replacementLines.length) {
+        startLine < 1 || endLine < startLine || endLine > lines.length) {
       const err = new Error('Malformed targeted edit line range.');
       err.code = 'MALFORMED_LINE_RANGE';
       throw err;
@@ -83,17 +83,36 @@ function applyTargetedEdits(oldContent, edits) {
       err.code = 'MISSING_PATCH_PROPERTY';
       throw err;
     }
-
-    const actual = replacementLines.slice(startLine - 1, endLine).join(lineEnding);
-    if (actual !== edit.expectedText) {
+    const actualNormalized = lines.slice(startLine - 1, endLine).join('\n');
+    const expectedNormalized = edit.expectedText.replace(/\r\n/g, '\n');
+    if (actualNormalized !== expectedNormalized) {
       const err = new Error(`Ambiguous or stale expectedText at lines ${startLine}-${endLine}.`);
       err.code = 'AMBIGUOUS_EXPECTED_TEXT';
       throw err;
     }
+    return {
+      startLine,
+      endLine,
+      replacementLines: edit.replacementText.replace(/\r\n/g, '\n').split('\n')
+    };
+  });
+
+  // Sort ascending to verify no overlapping ranges, then apply descending
+  const sortedAsc = [...validated].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+  for (let i = 1; i < sortedAsc.length; i++) {
+    if (sortedAsc[i].startLine <= sortedAsc[i - 1].endLine) {
+      const err = new Error(`Overlapping targeted edit ranges (${sortedAsc[i - 1].startLine}-${sortedAsc[i - 1].endLine} and ${sortedAsc[i].startLine}-${sortedAsc[i].endLine}).`);
+      err.code = 'MALFORMED_LINE_RANGE';
+      throw err;
+    }
+  }
+
+  const replacementLines = [...lines];
+  for (const edit of sortedAsc.reverse()) {
     replacementLines.splice(
-      startLine - 1,
-      endLine - startLine + 1,
-      ...edit.replacementText.split(/\r?\n/)
+      edit.startLine - 1,
+      edit.endLine - edit.startLine + 1,
+      ...edit.replacementLines
     );
   }
   return replacementLines.join(lineEnding);
@@ -296,6 +315,29 @@ function preparePatchSet(proposedChanges, options = {}) {
       throw err;
     }
     const diff = buildUnifiedDiff(relPath, oldContent, newContent, action);
+    const isTargetedEdit = Array.isArray(change.edits) && change.edits.length > 0;
+
+    if (action === 'modify' && !isTargetedEdit && !options.allowRewrite && !change.fullRewriteReason) {
+      const oldLineCount = oldContent.split(/\r?\n/).filter(l => l.trim().length > 0).length;
+      if (oldLineCount >= 12 && diff.linesRemoved >= 8 && (diff.linesAdded + diff.linesRemoved) >= Math.ceil(oldLineCount * 0.9)) {
+        const err = new Error(`Rejected unnecessary full-file rewrite for "${normalized}". Use targeted edits instead.`);
+        err.code = 'UNNECESSARY_FULL_REWRITE';
+        err.stage = 'patch_generation';
+        throw err;
+      }
+    }
+
+    const validation = validateProposedFileContent(relPath, newContent, oldContent, {
+      action,
+      allowRewrite: options.allowRewrite,
+      fullRewriteReason: change.fullRewriteReason
+    });
+    if (!validation.valid) {
+      const err = new Error(validation.error || `Validation failed for "${normalized}".`);
+      err.code = validation.code || 'PATCH_VALIDATION_FAILED';
+      err.stage = 'patch_generation';
+      throw err;
+    }
 
     const description = String(change.reason || change.description || '').trim();
     preparedFiles.push({
@@ -305,6 +347,7 @@ function preparePatchSet(proposedChanges, options = {}) {
       action,
       reason: description,
       description,
+      isTargetedEdit,
       oldContentHash,
       newContentHash: sha256(newContent),
       linesAdded: diff.linesAdded,
@@ -312,17 +355,26 @@ function preparePatchSet(proposedChanges, options = {}) {
       diffPreview: diff.diffPreview,
       newContent,
       oldContent,
+      validation,
       validationStatus: 'VALID'
     });
   }
 
   const patchId = stablePatchFingerprint(preparedFiles);
   const patchFingerprint = patchId;
+  const validationChecks = preparedFiles.map(f => ({
+    filePath: f.filePath,
+    checked: Boolean(f.validation && f.validation.checked),
+    valid: Boolean(!f.validation || f.validation.valid),
+    validator: f.validation ? f.validation.validator : null,
+    limitation: f.validation ? f.validation.limitation : null
+  }));
   return {
     taskId: options.taskId || null,
     patchId,
     patchFingerprint,
     validationStatus: 'VALID',
+    validationChecks,
     fileCount: preparedFiles.length,
     files: preparedFiles,
     combinedDiff: preparedFiles.map(f => f.diffPreview).join('\n\n')

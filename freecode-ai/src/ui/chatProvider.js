@@ -786,7 +786,11 @@ class ChatProvider {
         saveReport: options.saveReport,
         previousInvestigation: options.previousTask ? {
           summary: options.previousTask.executionSummary?.summary || options.previousTask.investigationSummary || '',
-          inspectedFiles: options.previousTask.executionSummary?.inspectedFiles || [],
+          inspectedFiles: (
+            options.previousTask.executionSummary?.inspectedFiles?.length
+              ? options.previousTask.executionSummary.inspectedFiles
+              : (options.previousTask.executionSummary?.proposedFiles || [])
+          ),
           relevantFiles: options.previousTask.investigationContext?.relevantFiles || [],
           searchHits: options.previousTask.executionSummary?.searchHits || []
         } : null
