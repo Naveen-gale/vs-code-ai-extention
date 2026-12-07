@@ -720,6 +720,21 @@ async function test(name, fn) {
       });
       assert.strictEqual(missingRes.exitCode, 127);
       assert.strictEqual(missingRes.commandNotFound, true);
+
+      // Full Access mode E2E with `python3 hello.py`
+      const stack = await createStack(dir, { create: () => ({ complete: async () => ({ text: '{}' }) }) });
+      await stack.agentController.setTerminalPermissionMode(TerminalPermissionMode.FULL_ACCESS);
+      let termPrompted = false;
+      stack.agentController.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval && evt.approval.kind === 'terminal') {
+          termPrompted = true;
+        }
+      });
+      await stack.chatProvider.handleMessage({ command: 'sendMessage', text: 'Run python3 hello.py' });
+      const task = stack.agentController.getActiveTask();
+      assert.strictEqual(termPrompted, false, 'Full Access must auto-run safe python3 hello.py without prompting');
+      assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
+      assert.ok(task.executionSummary.testResult.output.includes('PY3_ALIAS_OK'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
