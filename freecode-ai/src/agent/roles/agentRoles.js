@@ -69,7 +69,10 @@ function stripThinkingAndParseJson(rawText) {
     .trim();
 
   if (!cleaned) {
-    throw new Error('Provider returned an empty developer response.');
+    const err = new Error('Provider returned an empty developer response.');
+    err.code = 'RESPONSE_PARSE_ERROR';
+    err.stage = 'response_parsing';
+    throw err;
   }
 
   try {
@@ -82,8 +85,9 @@ function stripThinkingAndParseJson(rawText) {
         return JSON.parse(cleaned.slice(start, end + 1));
       } catch (__) {}
     }
-    const err = new Error('Developer returned invalid JSON patch content.');
-    err.code = 'INVALID_PATCH_JSON';
+    const err = new Error('Developer returned malformed or non-JSON patch content.');
+    err.code = 'RESPONSE_PARSE_ERROR';
+    err.stage = 'response_parsing';
     throw err;
   }
 }
@@ -350,14 +354,28 @@ class DeveloperRole extends BaseAgentRole {
     const inspectedText = (investigation.inspectedFiles || [])
       .map(f => `--- FILE: ${f.filePath} ---\n${PromptBuilder.compactText(f.content)}`)
       .join('\n\n');
+    const investigationSummary = String(
+      investigation.summary || taskContext.investigationSummary || ''
+    ).trim();
+    const searchEvidence = Array.isArray(investigation.searchHits) && investigation.searchHits.length > 0
+      ? investigation.searchHits
+        .slice(0, 15)
+        .map(hit => `${hit.filePath}:${hit.line}: ${hit.preview}`)
+        .join('\n')
+      : '';
 
     const errorContext = taskContext.lastFailureOutput
       ? `\n\nLatest command/test failure output:\n${taskContext.lastFailureOutput.slice(-2500)}`
       : '';
 
     const prompt = [
-      `Goal: ${taskContext.goal}`,
+      `Original user request: ${taskContext.originalGoal || taskContext.goal}`,
+      taskContext.goal && taskContext.originalGoal && taskContext.goal !== taskContext.originalGoal
+        ? `Task context: ${taskContext.goal}`
+        : '',
       taskContext.plan ? `Plan summary: ${taskContext.plan.summary}` : '',
+      investigationSummary ? `Stage 02 investigation findings:\n${investigationSummary}` : '',
+      searchEvidence ? `Search evidence:\n${searchEvidence}` : '',
       `Workspace files available: ${(investigation.files || []).slice(0, 40).join(', ')}`,
       inspectedText ? `\nInspected File Contents:\n${inspectedText}` : '',
       errorContext
@@ -378,9 +396,22 @@ class DeveloperRole extends BaseAgentRole {
 
     const parsed = stripThinkingAndParseJson(response.text);
     const changes = Array.isArray(parsed.changes) ? parsed.changes : [];
-    const patchSet = changes.length > 0 && taskContext.workspaceRoot
-      ? editTools.preparePatchSet(changes, { workspaceRoot: taskContext.workspaceRoot })
-      : { patchId: null, fileCount: 0, files: [], combinedDiff: '' };
+    const allowDelete = /\b(delete|remove)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
+    let patchSet;
+    try {
+      patchSet = changes.length > 0 && taskContext.workspaceRoot
+        ? editTools.preparePatchSet(changes, {
+          workspaceRoot: taskContext.workspaceRoot,
+          taskId: taskContext.taskId || null,
+          allowDelete
+        })
+        : { patchId: null, fileCount: 0, files: [], combinedDiff: '' };
+    } catch (patchErr) {
+      if (!patchErr.stage) {
+        patchErr.stage = 'patch_generation';
+      }
+      throw patchErr;
+    }
 
     const completionEst = PromptBuilder.estimateTokenCount(response.text || '');
     const usage = response.usage && response.usage.totalTokens > 0
@@ -435,10 +466,17 @@ class ReviewerRole extends BaseAgentRole {
   }
 
   async execute(taskContext) {
-    const editsRequested = Boolean(taskContext.plan && taskContext.plan.shouldModify);
+    const editsRequested = Boolean(
+      (taskContext.plan && taskContext.plan.shouldModify) ||
+      /\b(fix|repair|modify|edit|patch|implement|update|correct)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
+    );
+    const terminalEnabled = taskContext.terminalEnabled !== false;
+    const appliedVerification = Boolean(taskContext.appliedVerification);
     const testsRequested = Boolean(
-      (taskContext.plan && taskContext.plan.shouldRunTests) ||
-      /\b(run\s+.*(?:tests?|project)|diagnose\s+errors?)\b/i.test(taskContext.goal || '')
+      terminalEnabled && (
+        (taskContext.plan && taskContext.plan.shouldRunTests) ||
+        /\b(run\s+.*(?:tests?|project)|diagnose\s+errors?)\b/i.test(taskContext.goal || '')
+      )
     );
 
     const filesModified = taskContext.filesModified || [];
@@ -474,8 +512,13 @@ class ReviewerRole extends BaseAgentRole {
       limitations.push(`Command "${testResult.command}" exited with code ${testResult.exitCode}.`);
     }
 
-    if (editsRequested && filesModified.length === 0 && filesCreated.length === 0 && filesDeleted.length === 0 && findings.length === 0 && !editsRejected) {
-      limitations.push('No code modifications were applied.');
+    const totalApplied = filesModified.length + filesCreated.length + filesDeleted.length;
+    if (editsRequested && totalApplied === 0 && findings.length === 0 && !editsRejected) {
+      verificationSatisfied = false;
+      limitations.push('No code modifications were generated or applied.');
+    } else if (totalApplied > 0 && !appliedVerification && terminalEnabled === false) {
+      verificationSatisfied = false;
+      limitations.push('File modifications could not be verified on disk.');
     }
 
     return {

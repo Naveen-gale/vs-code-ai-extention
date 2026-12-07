@@ -119,6 +119,7 @@ class Planner {
     if (!sanitized) {
       const err = new Error('Planner received an empty response from the AI provider.');
       err.code = 'EMPTY_PLAN_RESPONSE';
+      err.stage = 'response_parsing';
       throw err;
     }
 

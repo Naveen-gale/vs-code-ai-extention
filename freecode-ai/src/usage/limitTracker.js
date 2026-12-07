@@ -165,11 +165,26 @@ class LimitTracker {
           retryAfterSeconds = 60; // Default 60 seconds rate limit cooldown
         }
       }
-    } else if (status === 401 || combined.includes('invalid api key') || combined.includes('api key not valid') || combined.includes('unauthorized') || combined.includes('authentication')) {
+    } else if (
+      status === 401 ||
+      combined.includes('invalid api key') ||
+      combined.includes('api key not valid') ||
+      combined.includes('unauthorized') ||
+      combined.includes('authentication') ||
+      combined.includes('user not found')
+    ) {
       category = ErrorCategory.INVALID_API_KEY;
     } else if (status === 403 || combined.includes('permission denied') || combined.includes('forbidden') || combined.includes('access denied') || combined.includes('not found for account')) {
       category = ErrorCategory.PERMISSION_DENIED;
-    } else if (status === 404 || combined.includes('model not found') || combined.includes('does not exist')) {
+    } else if (
+      status === 404 ||
+      combined.includes('model not found') ||
+      combined.includes('does not exist') ||
+      combined.includes('no endpoints found') ||
+      combined.includes('model is unavailable') ||
+      combined.includes('model unavailable') ||
+      combined.includes('not a valid model')
+    ) {
       category = ErrorCategory.MODEL_NOT_FOUND;
     } else if (status === 408 || status === 499 || error?.name === 'AbortError' || combined.includes('timeout') || combined.includes('timed out') || combined.includes('aborted')) {
       category = ErrorCategory.TIMEOUT;

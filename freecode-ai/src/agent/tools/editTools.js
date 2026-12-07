@@ -236,13 +236,19 @@ function preparePatchSet(proposedChanges, options = {}) {
 
     const exists = fs.existsSync(absPath);
     let action = change.action || (exists ? 'modify' : 'create');
-    if (!['modify', 'create'].includes(action)) {
+    const deleteAllowed = options.allowDelete === true && change.explicitDelete === true;
+    if (!['modify', 'create'].includes(action) && !(action === 'delete' && deleteAllowed)) {
       const err = new Error(`Unsupported patch action "${action}".`);
       err.code = 'UNSUPPORTED_PATCH_ACTION';
       throw err;
     }
     if (action === 'modify' && !exists) {
       const err = new Error(`Cannot modify missing file "${normalized}".`);
+      err.code = 'FILE_NOT_FOUND';
+      throw err;
+    }
+    if (action === 'delete' && !exists) {
+      const err = new Error(`Cannot delete missing file "${normalized}".`);
       err.code = 'FILE_NOT_FOUND';
       throw err;
     }
@@ -261,7 +267,9 @@ function preparePatchSet(proposedChanges, options = {}) {
     }
 
     let newContent;
-    if (Array.isArray(change.edits)) {
+    if (action === 'delete') {
+      newContent = '';
+    } else if (Array.isArray(change.edits)) {
       if (action !== 'modify') {
         const err = new Error('Targeted edits are only supported for existing files.');
         err.code = 'MALFORMED_PATCH';
@@ -289,26 +297,32 @@ function preparePatchSet(proposedChanges, options = {}) {
     }
     const diff = buildUnifiedDiff(relPath, oldContent, newContent, action);
 
+    const description = String(change.reason || change.description || '').trim();
     preparedFiles.push({
+      taskId: options.taskId || null,
       filePath: relPath,
       absPath,
       action,
-      reason: change.reason || '',
+      reason: description,
+      description,
       oldContentHash,
       newContentHash: sha256(newContent),
       linesAdded: diff.linesAdded,
       linesRemoved: diff.linesRemoved,
       diffPreview: diff.diffPreview,
       newContent,
-      oldContent
+      oldContent,
+      validationStatus: 'VALID'
     });
   }
 
   const patchId = stablePatchFingerprint(preparedFiles);
   const patchFingerprint = patchId;
   return {
+    taskId: options.taskId || null,
     patchId,
     patchFingerprint,
+    validationStatus: 'VALID',
     fileCount: preparedFiles.length,
     files: preparedFiles,
     combinedDiff: preparedFiles.map(f => f.diffPreview).join('\n\n')
@@ -379,12 +393,25 @@ function applyApprovedPatchSet(patchSet, options = {}) {
         err.code = 'FILE_NOT_FOUND';
         throw err;
       }
+      if (item.action === 'delete' && !existedBefore) {
+        const err = new Error(`Delete target disappeared: "${relPath}".`);
+        err.code = 'FILE_NOT_FOUND';
+        throw err;
+      }
       backups.push({ absPath, existedBefore, content: currentContent, relPath });
     }
 
     for (let i = 0; i < patchSet.files.length; i++) {
       const item = patchSet.files[i];
       const backup = backups[i];
+      if (item.action === 'delete') {
+        fs.unlinkSync(backup.absPath);
+        if (fs.existsSync(backup.absPath)) {
+          throw new Error(`File deletion verification failed: "${backup.relPath}".`);
+        }
+        filesDeleted.push(backup.relPath);
+        continue;
+      }
       fs.mkdirSync(path.dirname(backup.absPath), { recursive: true });
       fs.writeFileSync(backup.absPath, item.newContent, 'utf8');
       if (assertTextEncoding(fs.readFileSync(backup.absPath)) !== item.newContent) {
@@ -406,7 +433,8 @@ function applyApprovedPatchSet(patchSet, options = {}) {
   return {
     filesCreated,
     filesModified,
-    filesDeleted
+    filesDeleted,
+    verified: true
   };
 }
 
