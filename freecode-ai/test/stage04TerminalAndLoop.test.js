@@ -740,6 +740,34 @@ async function test(name, fn) {
     }
   });
 
+  await test('TEST 12: "test.py can you write file... and run it" routes to Agent/Implement & off-by-1 unique expectedText relocates cleanly', async () => {
+    const { classifyIntent, IntentRoute } = require('../src/agent/intentRouter');
+    const { planExecutionCommands } = require('../src/agent/executionLoop');
+    const { preparePatchSet, applyApprovedPatchSet } = require('../src/agent/tools/editTools');
+
+    const routeRes = classifyIntent('test.py can you write file sum of numbet and run it', { hasWorkspace: true });
+    assert.strictEqual(routeRes.route, IntentRoute.IMPLEMENT);
+
+    const cmds = planExecutionCommands('test.py can you write file sum of numbet and run it', {}, null);
+    assert.deepStrictEqual(cmds, ['python test.py']);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-s4-reloc-'));
+    try {
+      const pyPath = path.join(dir, 'test.py');
+      fs.writeFileSync(pyPath, 'def add(a, b):\n    return a - b\n\nprint(add(5, 3))\n', 'utf8');
+      // Intentionally off-by-1 line range (line 3 instead of line 2) with unique expectedText
+      const patch = preparePatchSet([{
+        filePath: 'test.py',
+        action: 'modify',
+        edits: [{ startLine: 3, endLine: 3, expectedText: '    return a - b', replacementText: '    return a + b' }]
+      }], { workspaceRoot: dir });
+      applyApprovedPatchSet(patch, { workspaceRoot: dir, approvalGranted: true, taskId: 'reloc-1', approvedPatchId: patch.patchId });
+      assert.ok(fs.readFileSync(pyPath, 'utf8').includes('return a + b'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\n================================================================`);
   console.log(`TOTAL STAGE 04 TERMINAL & LOOP TESTS: ${passed + failed}`);
   console.log(`PASSED: ${passed}`);

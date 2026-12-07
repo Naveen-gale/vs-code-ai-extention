@@ -83,16 +83,33 @@ function applyTargetedEdits(oldContent, edits) {
       err.code = 'MISSING_PATCH_PROPERTY';
       throw err;
     }
+    let effectiveStart = startLine;
+    let effectiveEnd = endLine;
     const actualNormalized = lines.slice(startLine - 1, endLine).join('\n');
     const expectedNormalized = edit.expectedText.replace(/\r\n/g, '\n');
     if (actualNormalized !== expectedNormalized) {
-      const err = new Error(`Ambiguous or stale expectedText at lines ${startLine}-${endLine}.`);
-      err.code = 'AMBIGUOUS_EXPECTED_TEXT';
-      throw err;
+      // If the LLM was off by a few lines, relocate only if expectedText occurs uniquely once in the file
+      const expectedLines = expectedNormalized.split('\n');
+      const matches = [];
+      if (expectedNormalized.length > 0 && expectedLines.length <= lines.length) {
+        for (let i = 0; i <= lines.length - expectedLines.length; i++) {
+          if (lines.slice(i, i + expectedLines.length).join('\n') === expectedNormalized) {
+            matches.push({ start: i + 1, end: i + expectedLines.length });
+          }
+        }
+      }
+      if (matches.length === 1) {
+        effectiveStart = matches[0].start;
+        effectiveEnd = matches[0].end;
+      } else {
+        const err = new Error(`Ambiguous or stale expectedText at lines ${startLine}-${endLine}.`);
+        err.code = 'AMBIGUOUS_EXPECTED_TEXT';
+        throw err;
+      }
     }
     return {
-      startLine,
-      endLine,
+      startLine: effectiveStart,
+      endLine: effectiveEnd,
       replacementLines: edit.replacementText.replace(/\r\n/g, '\n').split('\n')
     };
   });

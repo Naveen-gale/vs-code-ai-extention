@@ -88,6 +88,12 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
   if (jsRunMatch) {
     pushUnique(`node ${jsRunMatch[1]}`);
   }
+  if (commands.length === 0 && /\brun\s+it\b/i.test(rawGoal)) {
+    const mentionedPy = rawGoal.match(/\b([\w./-]+\.py)\b/i);
+    const mentionedJs = rawGoal.match(/\b([\w./-]+\.(?:js|cjs|mjs))\b/i);
+    if (mentionedPy) pushUnique(`python ${mentionedPy[1]}`);
+    else if (mentionedJs) pushUnique(`node ${mentionedJs[1]}`);
+  }
 
   if (!workspaceRoot) return commands;
 
