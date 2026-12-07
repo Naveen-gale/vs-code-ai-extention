@@ -589,6 +589,120 @@ async function test(name, fn) {
     assert.strictEqual(gitErr.recoverable, false);
   });
 
+  await test('TEST 10: Exact user flow — "Run test.py... propose a fix" & "apply this main file" after investigation both apply patch to disk', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-s4-apply-'));
+    try {
+      const pyPath = path.join(dir, 'test.py');
+      const buggy = 'def add(a, b):\n    return a - b\n\nprint(add(5, 3))\n';
+      fs.writeFileSync(pyPath, buggy, 'utf8');
+
+      // Case A: "Run test.py, inspect its behavior, identify the logical bug and propose a fix. Do not modify files without my approval."
+      const stackA = await createStack(dir, {
+        create: () => ({
+          providerId: PROVIDERS.OPENROUTER,
+          complete: async (_msgs, cfg) => {
+            if (cfg && cfg.systemPrompt && cfg.systemPrompt.includes('Developer role')) {
+              return {
+                text: JSON.stringify({
+                  summary: 'Replace a - b with a + b in add() so add(5, 3) returns 8.',
+                  changes: [{
+                    filePath: 'test.py',
+                    action: 'modify',
+                    edits: [{ startLine: 2, endLine: 2, expectedText: '    return a - b', replacementText: '    return a + b' }]
+                  }]
+                }),
+                usage: { totalTokens: 45 }
+              };
+            }
+            return { text: '{}', usage: { totalTokens: 10 } };
+          }
+        })
+      });
+
+      let sawTerm = false;
+      let sawFileDiff = false;
+      stackA.agentController.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval) {
+          if (evt.approval.kind === 'terminal') sawTerm = true;
+          if (evt.approval.kind === 'file_edit') sawFileDiff = true;
+          setImmediate(() => {
+            stackA.chatProvider.handleMessage({
+              command: 'agentDecision',
+              approvalId: evt.approval.approvalId,
+              taskId: evt.approval.taskId,
+              decision: evt.approval.kind === 'file_edit' ? 'approve' : 'allow_once'
+            });
+          });
+        }
+      });
+
+      await stackA.chatProvider.handleMessage({
+        command: 'sendMessage',
+        text: 'Run test.py, inspect its behavior, identify the logical bug and propose a fix. Do not modify files without my approval.'
+      });
+      const taskA = stackA.agentController.getActiveTask();
+      assert.strictEqual(sawTerm, true);
+      assert.strictEqual(sawFileDiff, true);
+      assert.strictEqual(taskA.status, AGENT_STATES.COMPLETED);
+      assert.ok(fs.readFileSync(pyPath, 'utf8').includes('return a + b'));
+      assert.ok(taskA.executionSummary.testResult.output.includes('8'));
+
+      // Case B: Investigation followed by "apply this main file"
+      fs.writeFileSync(pyPath, buggy, 'utf8');
+      const stackB = await createStack(dir, {
+        create: () => ({
+          providerId: PROVIDERS.OPENROUTER,
+          complete: async (_msgs, cfg) => {
+            if (cfg && cfg.systemPrompt && cfg.systemPrompt.includes('Workspace Investigator')) {
+              return {
+                text: 'Investigation Report: test.py line 2 has `return a - b`. Proposed Fix: change to `return a + b`.',
+                usage: { totalTokens: 40 }
+              };
+            }
+            return {
+              text: JSON.stringify({
+                summary: 'Apply proposed fix: return a + b in test.py.',
+                changes: [{
+                  filePath: 'test.py',
+                  action: 'modify',
+                  edits: [{ startLine: 2, endLine: 2, expectedText: '    return a - b', replacementText: '    return a + b' }]
+                }]
+              }),
+              usage: { totalTokens: 45 }
+            };
+          }
+        })
+      });
+
+      let sawApplyDiff = false;
+      stackB.agentController.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval && evt.approval.kind === 'file_edit') {
+          sawApplyDiff = true;
+          setImmediate(() => {
+            stackB.chatProvider.handleMessage({
+              command: 'agentDecision',
+              approvalId: evt.approval.approvalId,
+              taskId: evt.approval.taskId,
+              decision: 'approve'
+            });
+          });
+        }
+      });
+
+      await stackB.chatProvider.handleMessage({ command: 'sendMessage', text: 'Find the bug in test.py' });
+      assert.strictEqual(stackB.agentController.getActiveTask().status, AGENT_STATES.INVESTIGATION_COMPLETED);
+
+      await stackB.chatProvider.handleMessage({ command: 'sendMessage', text: 'apply this main file' });
+      const taskB = stackB.agentController.getActiveTask();
+      assert.strictEqual(sawApplyDiff, true, '"apply this main file" must generate & request file_edit approval');
+      assert.strictEqual(taskB.status, AGENT_STATES.COMPLETED);
+      assert.deepStrictEqual(taskB.executionSummary.filesModified, ['test.py']);
+      assert.ok(fs.readFileSync(pyPath, 'utf8').includes('return a + b'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\n================================================================`);
   console.log(`TOTAL STAGE 04 TERMINAL & LOOP TESTS: ${passed + failed}`);
   console.log(`PASSED: ${passed}`);
