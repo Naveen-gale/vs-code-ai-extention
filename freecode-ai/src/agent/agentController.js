@@ -1281,6 +1281,7 @@ class AgentController {
         eventType: 'executing',
         message: `Executing command: ${cmd}`
       });
+      this._emit('terminalRunning', { taskId: task.id, command: cmd });
       await this._saveAndBroadcast(task);
 
       this._abortController = new AbortController();
