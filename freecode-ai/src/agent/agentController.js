@@ -962,7 +962,10 @@ class AgentController {
     const fileMatches = goal.match(/\b[\w./-]+\.(?:py|js|jsx|ts|tsx|json|html|css|md)\b/gi) || [];
     const targetFiles = [...new Set([...fileMatches, ...prevFiles])].slice(0, 6);
     const isReadOnly = Boolean(options.investigationOnly || task.investigationOnly);
-    const wantsModification = !isReadOnly && /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|write|remove|delete)\b/i.test(goal);
+    const wantsModification = !isReadOnly && (
+      Boolean(options.previousInvestigation) ||
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|write|remove|delete|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(goal)
+    );
     return {
       title: Planner.deriveTitle(goal),
       summary: isReadOnly
@@ -1377,7 +1380,10 @@ class AgentController {
     // ------------------------------------------------------------------
     // 4. DEVELOPER ROLE + FILE MODIFICATION APPROVAL GATE
     // ------------------------------------------------------------------
-    const explicitFixGoal = /\b(fix|repair|modify|edit|patch|implement|update|correct)\b/i.test(task.originalGoal || task.goal || '');
+    const explicitFixGoal = Boolean(
+      (options.previousInvestigation && !investigationOnly) ||
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(task.originalGoal || task.goal || '')
+    );
     const needsDeveloperPass = Boolean(
       plannedLoopCommands.length === 0 && (
         task.plan.shouldModify ||
@@ -1425,7 +1431,8 @@ class AgentController {
           plan: task.plan,
           workspaceRoot,
           investigation: developerInvestigation,
-          lastFailureOutput
+          lastFailureOutput,
+          editsRequired: explicitFixGoal
         },
         options
       );
@@ -1656,7 +1663,9 @@ class AgentController {
           return await this._failTask(task, new Error(loopResult.reason || 'Autonomous execution loop failed.'));
         }
 
-        // Loop completed all commands cleanly -> proceed to Reviewer
+        // Loop completed all commands cleanly -> if the user also asked to fix/propose a fix
+        // (e.g., logical bug where exitCode === 0 but output is wrong) and no file was modified yet,
+        // invoke Stage 03 Developer with the observed command output, then re-verify if applied.
         testResult = loopResult.lastExecResult || {
           executed: true,
           passed: true,
@@ -1666,6 +1675,46 @@ class AgentController {
           output: ''
         };
         task.executionSummary.testResult = testResult;
+
+        if (
+          explicitFixGoal &&
+          task.executionSummary.filesModified.length === 0 &&
+          task.executionSummary.filesCreated.length === 0 &&
+          !editsRejected
+        ) {
+          lastFailureOutput = testResult.output
+            ? `Observed output from running \`${testResult.command}\` (exit code ${testResult.exitCode}):\n${testResult.output}`
+            : lastFailureOutput;
+          let postRunDevStatus;
+          try {
+            postRunDevStatus = await runDeveloperAndApproveEdits();
+          } catch (devErr) {
+            return await this._failTask(task, devErr);
+          }
+          if (postRunDevStatus.interrupted) {
+            return await this._saveAndBroadcast(task);
+          }
+          if (editsRejected) {
+            this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+            task.activeRole = null;
+            task.executionCompleted = false;
+            task.verificationSatisfied = false;
+            task.finalMessage = ReportGenerator.formatChatResponse(task);
+            this.permissionManager.clearTask(task.id);
+            return await this._saveAndBroadcast(task);
+          }
+          if (postRunDevStatus.applied && plannedCmds.length > 0) {
+            const reverify = await runApprovalGatedCommand(plannedCmds[plannedCmds.length - 1]);
+            if (reverify && reverify.interrupted) {
+              return await this._saveAndBroadcast(task);
+            }
+            if (reverify) {
+              testResult = reverify;
+              task.executionSummary.testResult = reverify;
+            }
+          }
+        }
+
         task.loopState = LOOP_STATES.COMPLETED;
 
         if (task.status !== AGENT_STATES.REVIEWING) {

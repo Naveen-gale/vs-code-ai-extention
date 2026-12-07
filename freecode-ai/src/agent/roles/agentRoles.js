@@ -525,6 +525,14 @@ class DeveloperRole extends BaseAgentRole {
       try {
         const parsed = stripThinkingAndParseJson(response ? response.text : '');
         const rawChanges = Array.isArray(parsed.changes) ? parsed.changes : [];
+        if (rawChanges.length === 0 && taskContext.editsRequired && attempt < 2 && !(deps.signal && deps.signal.aborted)) {
+          messages.push({ role: 'assistant', content: String((response && response.text) || '').slice(0, 1500) });
+          messages.push({
+            role: 'user',
+            content: 'You returned "changes": []. The user explicitly asked to apply/fix a file. Return ONLY valid JSON with at least one targeted edit in "changes" for the target file.'
+          });
+          continue;
+        }
         // Deduplicate identical filePath entries if the model accidentally emitted the same file twice
         const seenFiles = new Set();
         const changes = [];
@@ -621,7 +629,7 @@ class ReviewerRole extends BaseAgentRole {
   async execute(taskContext) {
     const editsRequested = Boolean(
       (taskContext.plan && taskContext.plan.shouldModify) ||
-      /\b(fix|repair|modify|edit|patch|implement|update|correct)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
+      /\b(fix|repair|modify|edit|patch|implement|update|correct|apply|change)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
     );
     const terminalEnabled = taskContext.terminalEnabled !== false;
     const appliedVerification = Boolean(taskContext.appliedVerification);

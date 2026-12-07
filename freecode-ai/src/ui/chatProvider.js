@@ -622,7 +622,7 @@ class ChatProvider {
 
       if (decision.route === IntentRoute.AGENT) {
         const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed) &&
-          !/\b(?:install|build|startup\s+errors?|dev\s+server|test\.py|hf_test\.py)\b/i.test(trimmed);
+          !/\b(?:install|build|startup\s+errors?|dev\s+server|test\.py|hf_test\.py|propose\s+(?:a\s+)?fix)\b/i.test(trimmed);
         await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
           workspaceRoot: wsRoot,
           investigationOnly: readOnlyAgentRequest,

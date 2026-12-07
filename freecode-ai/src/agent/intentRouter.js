@@ -124,16 +124,19 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply)\b/i.test(raw);
+  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|propose\s+(?:a\s+)?fix)\b/i.test(raw);
   const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check)\b/i.test(raw);
-  const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement)\b/i.test(raw);
+  const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement|propose\s+(?:a\s+)?fix)\b/i.test(raw);
+  const explicitCommandRequest = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|[\w./-]+\.(?:py|js|cjs|mjs))|install\s+(?:the\s+)?dependencies|npm\s+(?:install|test|run\s+[\w:-]+)|pip\s+install|pytest\b|start\s+(?:the\s+)?(?:dev\s+)?server|build\s+(?:the\s+)?project)\b/i.test(raw);
 
   if (
     explicitInvestigation &&
     (hasFileRef || hasWorkspaceRef || hasInvestigationTarget) &&
     !explicitFindAndModify &&
+    !explicitCommandRequest &&
+    !/\bpropose\s+(?:a\s+)?fix\b/i.test(raw) &&
     !/\bfind\s+and\s+fix\b/i.test(raw) &&
-    !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch)\b/i.test(raw)
+    !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch|apply)\b/i.test(raw)
   ) {
     return {
       route: IntentRoute.INVESTIGATE,
