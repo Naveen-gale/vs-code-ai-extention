@@ -45,6 +45,14 @@ const DEFAULT_STAGE_03_POLICY = Object.freeze({
   requireApprovalForTerminal: true
 });
 
+const DEFAULT_STAGE_04_POLICY = Object.freeze({
+  stage: 4,
+  allowWorkspaceModification: true,
+  allowTerminalExecution: true,
+  requireApprovalForEdits: true,
+  requireApprovalForTerminal: true
+});
+
 class AgentToolRegistry {
   /**
    * @param {object} [options]
@@ -262,12 +270,17 @@ class AgentToolRegistry {
       description: 'Execute an approved terminal command inside workspace.',
       requiresApproval: true,
       executesShell: true,
-      execute: async ({ workspaceRoot, command, timeoutMs, spawnFn }, ctx) => terminalTools.executeCommand(command, {
+      execute: async ({ workspaceRoot, workingDirectory, command, timeoutMs, serverStartupWaitMs, isServer, spawnFn, taskId, permissionMode }, ctx) => terminalTools.executeCommand(command, {
         workspaceRoot,
+        workingDirectory,
         approvalGranted: ctx.approvalGranted,
         signal: ctx.signal,
         timeoutMs,
-        spawnFn
+        serverStartupWaitMs,
+        isServer,
+        spawnFn,
+        taskId: taskId || ctx.taskId || null,
+        permissionMode: permissionMode || ctx.permissionMode || 'manual'
       })
     });
 
@@ -281,5 +294,6 @@ module.exports = {
   DEFAULT_STAGE_POLICY,
   DEFAULT_STAGE_01_POLICY: DEFAULT_STAGE_POLICY,
   DEFAULT_STAGE_02_POLICY,
-  DEFAULT_STAGE_03_POLICY
+  DEFAULT_STAGE_03_POLICY,
+  DEFAULT_STAGE_04_POLICY
 };

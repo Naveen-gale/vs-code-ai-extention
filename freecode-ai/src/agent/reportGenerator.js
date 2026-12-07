@@ -52,6 +52,8 @@ class ReportGenerator {
       } else {
         lines.push('**Cancelled**\nNo files were modified.');
       }
+    } else if (task.status === AGENT_STATES.BLOCKED) {
+      lines.push(`**Blocked**\n${redactSecretsFromString(task.error || 'Execution stopped safely by loop policy.')}`);
     } else if (task.status === AGENT_STATES.FAILED) {
       lines.push(`**Failed**\n${task.applicationStatus === 'PATCH_FAILED' ? 'The patch could not be applied safely.' : 'The requested task could not be completed.'}`);
       if (task.error) {
@@ -107,6 +109,7 @@ class ReportGenerator {
       task.status !== AGENT_STATES.INVESTIGATION_COMPLETED &&
       task.status !== AGENT_STATES.FAILED &&
       task.status !== AGENT_STATES.CANCELLED &&
+      task.status !== AGENT_STATES.BLOCKED &&
       task.planningCompleted &&
       !task.executionCompleted &&
       plan &&
@@ -155,7 +158,15 @@ class ReportGenerator {
     if (executedCmds.length > 0) {
       lines.push('\n**Commands Executed**');
       for (const cmd of executedCmds) {
-        lines.push(`- \`${redactSecretsFromString(cmd.command)}\` (exit code ${cmd.exitCode})`);
+        const bg = cmd.runningInBackground ? ' [running]' : '';
+        lines.push(`- \`${redactSecretsFromString(cmd.command)}\` (exit code ${cmd.exitCode}${bg})`);
+      }
+    }
+
+    if (Array.isArray(results.providerFailovers) && results.providerFailovers.length > 0) {
+      lines.push('\n**Provider Failover**');
+      for (const fo of results.providerFailovers) {
+        lines.push(`- Switched ${fo.fromProviderName ? `from ${fo.fromProviderName} ` : ''}to ${fo.toProviderName || fo.toProvider} (${fo.reason})`);
       }
     }
 

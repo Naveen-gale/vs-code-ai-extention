@@ -914,6 +914,107 @@ body {
   align-items: flex-end;
 }
 
+.composer-accessories {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.permission-control-wrap {
+  position: relative;
+}
+
+.composer-icon-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.composer-icon-btn:hover,
+.composer-icon-btn:focus-visible {
+  color: var(--text-main);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.permission-mode-btn[data-mode="manual"] {
+  color: var(--text-muted);
+}
+
+.permission-mode-btn[data-mode="workspace_auto"] {
+  color: #4ec9b0;
+  border-color: rgba(78, 201, 176, 0.55);
+  background: rgba(78, 201, 176, 0.08);
+}
+
+.permission-mode-btn[data-mode="full_access"] {
+  color: #e5a04d;
+  border-color: rgba(229, 160, 77, 0.65);
+  background: rgba(229, 160, 77, 0.1);
+}
+
+.permission-mode-menu {
+  position: absolute;
+  bottom: 28px;
+  left: 0;
+  width: 210px;
+  background: var(--bg-panel, #252526);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  padding: 4px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.permission-mode-option {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 6px 8px;
+  cursor: pointer;
+  color: var(--text-main);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.permission-mode-option:hover,
+.permission-mode-option:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+
+.permission-mode-option.active {
+  border-color: var(--accent);
+  background: rgba(0, 122, 204, 0.14);
+}
+
+.perm-opt-title {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.perm-opt-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
 textarea#prompt-input {
   flex: 1;
   min-height: 36px;

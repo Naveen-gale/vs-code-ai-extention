@@ -142,8 +142,11 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  // Explicit run project / tests is an implementation/agent task
-  if (/\b(run\s+(?:my\s+|the\s+)?(?:project|app|tests?|test\s+suite|build|npm\s+test)|diagnose\s+errors?)\b/i.test(raw)) {
+  // Explicit run project / tests / scripts / build / install is an agent task
+  if (
+    !CONVERSATIONAL_PREFIX.test(raw) &&
+    /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|[\w./-]+\.(?:py|js|cjs|mjs))|install\s+(?:the\s+)?dependencies|npm\s+(?:install|test|run\s+[\w:-]+)|pip\s+install|pytest\b|diagnose\s+errors?|start\s+(?:the\s+)?(?:dev\s+)?server|build\s+(?:the\s+)?project)\b/i.test(raw)
+  ) {
     return {
       route: IntentRoute.AGENT,
       reason: 'Workspace command execution / diagnostic request',
