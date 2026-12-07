@@ -30,7 +30,7 @@ function isExecutableAvailable(bin) {
       timeout: 1500,
       stdio: 'ignore'
     });
-    return !(res.error && res.error.code === 'ENOENT');
+    return !res.error && res.status === 0;
   } catch (_) {
     return false;
   }
@@ -46,7 +46,7 @@ function resolveExecutableAlias(exe) {
     return executableCache.get(lower);
   }
   const candidates = process.platform === 'win32'
-    ? (lower === 'python3' ? ['python3', 'python', 'py'] : [lower, 'python', 'py', 'python3'])
+    ? (lower === 'python3' ? ['python', 'py', 'python3'] : [lower, 'python', 'py', 'python3'])
     : (lower === 'python' ? ['python', 'python3'] : [lower, 'python3', 'python']);
 
   for (const cand of candidates) {
@@ -261,6 +261,24 @@ function executeCommand(command, options = {}) {
         }
       }
     } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        const msg = redactTerminalOutput(err.message || `Command not found: ${trimmed}`);
+        resolve({
+          command: trimmed,
+          workingDirectory: cwd,
+          exitCode: 127,
+          stdout: '',
+          stderr: msg,
+          output: msg,
+          timedOut: false,
+          cancelled: false,
+          commandNotFound: true,
+          runningInBackground: false,
+          processId,
+          durationMs: Date.now() - startedAt
+        });
+        return;
+      }
       reject(err);
       return;
     }
