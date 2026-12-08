@@ -10,6 +10,8 @@ const { ProviderFactory } = require('../providers/providerFactory');
 const { PromptBuilder } = require('./promptBuilder');
 const { MessageManager } = require('./messageManager');
 const { ChatHistoryManager } = require('./chatHistoryManager');
+const { FallbackManager } = require('../router/fallbackManager');
+const { getDefaultModels } = require('../config/modelRegistry');
 
 class ChatController {
   /**
@@ -185,6 +187,70 @@ class ChatController {
     };
   }
 
+  async _sendWithFailover(preparedMessages, options = {}) {
+    if (!this.providerManager) return null;
+    const initialProvider = options.initialProvider || this.activeProvider;
+    const initialModel = options.initialModel || this.activeModel;
+    const tried = new Set([`${initialProvider}:${initialModel}`]);
+    const manager = new FallbackManager(this.providerManager, this.usageTracker);
+    const chain = await manager.getPriorityChain();
+
+    const candidates = [];
+    for (const item of chain) {
+      if (item.id !== initialProvider) candidates.push(item);
+    }
+    const initialAlternatives = getDefaultModels(initialProvider);
+    for (const model of initialAlternatives) {
+      if (model.id !== initialModel && !tried.has(`${initialProvider}:${model.id}`)) {
+        candidates.unshift({ id: initialProvider, name: PROVIDER_METADATA[initialProvider]?.name || initialProvider, model: model.id, priority: -1 });
+      }
+    }
+
+    for (const candidate of candidates) {
+      const key = `${candidate.id}:${candidate.model}`;
+      if (tried.has(key) || candidate.isCoolingDown) continue;
+      tried.add(key);
+      const meta = PROVIDER_METADATA[candidate.id] || { name: candidate.id, requiresApiKey: false };
+      let apiKey = null;
+      if (meta.requiresApiKey) {
+        apiKey = await this.secretManager?.getApiKey(candidate.id);
+        if (!apiKey) continue;
+      }
+      const cfg = await this.providerManager.getProviderConfiguration(candidate.id);
+      const endpoint = cfg.endpoint || meta.defaultEndpoint || meta.baseUrl || null;
+      const providerInstance = ProviderFactory.create(candidate.id, {
+        apiKey,
+        model: candidate.model,
+        endpoint
+      });
+      try {
+        const response = await providerInstance.complete(preparedMessages, {
+          systemPrompt: options.systemPrompt,
+          model: candidate.model,
+          maxTokens: 2048
+        });
+        if (!response || typeof response.text !== 'string' || !response.text.trim()) {
+          const err = new Error(`Provider "${candidate.id}" returned an empty or invalid response.`);
+          err.code = 'EMPTY_RESPONSE';
+          throw err;
+        }
+        await this.setProvider(candidate.id);
+        await this.setModel(candidate.model);
+        if (this.usageTracker) {
+          await this.usageTracker.recordSuccess(candidate.id, candidate.model, response.usage, options);
+        }
+        this.providerManager.setConnectionState(candidate.id, 'connected');
+        return { response, providerId: candidate.id, model: candidate.model };
+      } catch (err) {
+        if (this.usageTracker) {
+          await this.usageTracker.recordFailure(candidate.id, candidate.model, err, err.headers || null);
+        }
+        this.providerManager.setConnectionState(candidate.id, 'error');
+      }
+    }
+    return null;
+  }
+
   /**
    * Process and send a user message.
    * Uses the currently active provider and its saved API key/endpoint.
@@ -337,6 +403,30 @@ class ChatController {
         this.providerManager.setConnectionState(this.activeProvider, 'error');
       }
 
+      const fallback = await this._sendWithFailover(preparedMessages, {
+        initialProvider: this.activeProvider,
+        initialModel: this.activeModel,
+        systemPrompt,
+        tokensSaved
+      });
+      if (fallback) {
+        const assistantMsg = this.messageManager.addMessage({
+          role: 'assistant',
+          content: fallback.response.text,
+          provider: fallback.providerId,
+          model: fallback.model,
+          usage: fallback.response.usage
+        });
+        if (this.historyManager) {
+          await this.historyManager.saveCurrentSession(
+            this.messageManager.getMessages(),
+            fallback.providerId,
+            fallback.model
+          );
+        }
+        return { userMessage: userMsg, assistantMessage: assistantMsg };
+      }
+
       let friendlyError = err.message;
       if (classification.category === 'INVALID_API_KEY') {
         friendlyError = `Invalid API key for ${meta.name}. Please check or re-enter your API key in Provider Management.`;
@@ -408,13 +498,19 @@ class ChatController {
       });
     }
 
+    let streamedTextDelivered = false;
+    const guardedChunkHandler = (chunk, fullText) => {
+      if (chunk && String(chunk).trim()) streamedTextDelivered = true;
+      if (typeof onChunk === 'function') onChunk(chunk, fullText);
+    };
+
     try {
       const response = await providerInstance.completeStream(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
         maxTokens: 2048,
         signal: options.signal
-      }, onChunk);
+      }, guardedChunkHandler);
       if (!response || typeof response.text !== 'string') {
         throw new Error(`Provider "${this.activeProvider}" returned an empty streaming response.`);
       }
@@ -438,6 +534,31 @@ class ChatController {
       }
       return { userMessage: userMsg, assistantMessage: assistantMsg };
     } catch (err) {
+      if (!streamedTextDelivered) {
+        const fallback = await this._sendWithFailover(preparedMessages, {
+          initialProvider: this.activeProvider,
+          initialModel: this.activeModel,
+          systemPrompt
+        });
+        if (fallback) {
+          const assistantMsg = this.messageManager.addMessage({
+            role: 'assistant',
+            content: fallback.response.text,
+            provider: fallback.providerId,
+            model: fallback.model,
+            usage: fallback.response.usage
+          });
+          if (typeof onChunk === 'function') onChunk(fallback.response.text, fallback.response.text);
+          if (this.historyManager) {
+            await this.historyManager.saveCurrentSession(
+              this.messageManager.getMessages(),
+              fallback.providerId,
+              fallback.model
+            );
+          }
+          return { userMessage: userMsg, assistantMessage: assistantMsg };
+        }
+      }
       let classification = { category: 'UNKNOWN', retryAfterSeconds: 0 };
       if (this.usageTracker) {
         classification = await this.usageTracker.recordFailure(this.activeProvider, this.activeModel, err);

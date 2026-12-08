@@ -126,6 +126,11 @@ class FreeLLMAPIProvider {
     let text = '';
     if (typeof choice?.message?.content === 'string') text = choice.message.content;
     else if (typeof choice?.text === 'string') text = choice.text;
+    if (unusableFinishReason(finishReason) || !text.trim()) {
+      const error = new Error('FreeLLMAPI returned an empty or invalid chat response.');
+      error.code = text.trim() ? 'INVALID_RESPONSE' : 'EMPTY_RESPONSE';
+      throw error;
+    }
 
     const usage = data?.usage;
     const promptTokens = usage?.prompt_tokens || 0;
@@ -261,6 +266,8 @@ class FreeLLMAPIProvider {
       let hasToolCalls = false;
       let responseBytes = 0;
       let firstTokenReported = false;
+      let sawDone = false;
+      let sawFinishReason = false;
       const maxResponseBytes = Number.isFinite(config.maxResponseBytes) && config.maxResponseBytes > 0
         ? Math.floor(config.maxResponseBytes)
         : 1024 * 1024;
@@ -269,16 +276,30 @@ class FreeLLMAPIProvider {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) return;
         const payload = trimmed.slice(5).trim();
-        if (!payload || payload === '[DONE]') return;
+        if (!payload) return;
+        if (payload === '[DONE]') {
+          sawDone = true;
+          return;
+        }
 
-        const event = JSON.parse(payload);
+        let event;
+        try {
+          event = JSON.parse(payload);
+        } catch (_) {
+          const malformed = new Error('FreeLLMAPI returned malformed streaming JSON.');
+          malformed.code = 'MALFORMED_RESPONSE';
+          throw malformed;
+        }
         if (event?.error) {
           const message = typeof event.error === 'string' ? event.error : event.error.message;
           throw new Error(message || 'FreeLLMAPI streaming request failed.');
         }
         const choice = Array.isArray(event?.choices) ? event.choices[0] : null;
         if (!choice) return;
-        if (choice.finish_reason) finishReason = choice.finish_reason;
+        if (choice.finish_reason) {
+          finishReason = choice.finish_reason;
+          sawFinishReason = true;
+        }
         if (choice.tool_calls || choice.delta?.tool_calls || choice.delta?.function_call) hasToolCalls = true;
 
         const chunk = typeof choice.delta?.content === 'string'
@@ -317,6 +338,16 @@ class FreeLLMAPIProvider {
       }
       if (buffer.trim()) consumeLine(buffer);
       if (hasToolCalls || unusableFinishReason(finishReason)) text = '';
+      if (!text.trim()) {
+        const empty = new Error('FreeLLMAPI returned an empty or invalid streaming response.');
+        empty.code = 'EMPTY_RESPONSE';
+        throw empty;
+      }
+      if (!sawDone && !sawFinishReason) {
+        const interrupted = new Error('FreeLLMAPI streaming response ended before completion.');
+        interrupted.code = 'STREAM_INTERRUPTED';
+        throw interrupted;
+      }
       return { text, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: true }, finishReason, model: modelName, provider: this.providerId };
     } catch (error) {
       if (error.name === 'AbortError') {
