@@ -964,7 +964,7 @@ class AgentController {
     const isReadOnly = Boolean(options.investigationOnly || task.investigationOnly);
     const wantsModification = !isReadOnly && (
       Boolean(options.previousInvestigation) ||
-      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|write|remove|delete|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(goal)
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|creat|write|remove|delete|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(goal)
     );
     return {
       title: Planner.deriveTitle(goal),
@@ -1383,7 +1383,7 @@ class AgentController {
     // ------------------------------------------------------------------
     const explicitFixGoal = Boolean(
       (options.previousInvestigation && !investigationOnly) ||
-      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix|write(?:\s+file)?|create)\b/i.test(task.originalGoal || task.goal || '')
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix|write(?:\s+file)?|create|creat|add)\b/i.test(task.originalGoal || task.goal || '')
     );
     const wantsCreateOrWriteFirst = /\b(?:write(?:\s+file)?|create)\b/i.test(goalText) && plannedLoopCommands.length > 0;
     const needsDeveloperPass = Boolean(

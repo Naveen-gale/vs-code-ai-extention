@@ -627,7 +627,7 @@ class ReviewerRole extends BaseAgentRole {
   async execute(taskContext) {
     const editsRequested = Boolean(
       (taskContext.plan && taskContext.plan.shouldModify) ||
-      /\b(fix|repair|modify|edit|patch|implement|update|correct|apply|change)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
+      /\b(fix|repair|modify|edit|patch|implement|update|correct|apply|change|create|creat|add|write)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
     );
     const terminalEnabled = taskContext.terminalEnabled !== false;
     const appliedVerification = Boolean(taskContext.appliedVerification);
