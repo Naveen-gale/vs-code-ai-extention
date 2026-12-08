@@ -85,10 +85,23 @@ function tokenizeCommand(command) {
   return tokens;
 }
 
+function resolveRealOrAncestor(targetPath) {
+  let current = path.resolve(targetPath);
+  const tail = [];
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) return path.resolve(targetPath);
+    tail.unshift(path.basename(current));
+    current = parent;
+  }
+  const realBase = fs.realpathSync(current);
+  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
+}
+
 function isWithinDirectory(rootDir, targetDir) {
   if (!rootDir || !targetDir) return false;
-  const resolvedRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
-  const resolvedTarget = fs.existsSync(targetDir) ? fs.realpathSync(targetDir) : path.resolve(targetDir);
+  const resolvedRoot = resolveRealOrAncestor(rootDir);
+  const resolvedTarget = resolveRealOrAncestor(targetDir);
   const rel = path.relative(resolvedRoot, resolvedTarget);
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 }

@@ -73,24 +73,24 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
     if (c && !commands.includes(c)) commands.push(c);
   };
 
-  // 1. Explicit backticked or direct script execution: e.g., `python test.py`, `run test.py`, `node app.js`
-  const explicitShellMatch = rawGoal.match(/\b((?:npm|pnpm|yarn|npx)\s+(?:install|ci|test|start|run\s+[\w:-]+)|(?:python3?|py)\s+[\w./-]+\.py|node\s+[\w./-]+\.(?:js|cjs|mjs)|pytest(?:\s+[\w./-]+)?|pip3?\s+install(?:\s+-r\s+[\w./-]+)?|git\s+(?:status|diff|log))\b/i);
+  // 1. Explicit backticked or direct script execution: e.g., `python test.py`, `python "my dir/test.py"`, `node app.js`
+  const explicitShellMatch = rawGoal.match(/\b((?:npm|pnpm|yarn|npx)\s+(?:install|ci|test|start|run\s+[\w:-]+)|(?:python3?|py)\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.(?:js|cjs|mjs)"|'[^']+\.(?:js|cjs|mjs)'|[\w./-]+\.(?:js|cjs|mjs))|pytest(?:\s+(?:"[^"]+"|'[^']+'|[\w./-]+))?|pip3?\s+install(?:\s+-r\s+(?:"[^"]+"|'[^']+'|[\w./-]+))?|git\s+(?:status|diff|log))\b/i);
   if (explicitShellMatch) {
     pushUnique(explicitShellMatch[1]);
   }
 
-  // File referenced with "run <file.py|file.js>"
-  const pyRunMatch = rawGoal.match(/\b(?:run|execute|test)\s+(?:the\s+)?([\w./-]+\.py)\b/i);
+  // File referenced with "run <file.py|file.js>" (quoted or unquoted)
+  const pyRunMatch = rawGoal.match(/\b(?:run|execute|test)\s+(?:the\s+)?("[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)(?=[\s.,!?]|$)/i);
   if (pyRunMatch) {
     pushUnique(`python ${pyRunMatch[1]}`);
   }
-  const jsRunMatch = rawGoal.match(/\b(?:run|execute|test)\s+(?:the\s+)?([\w./-]+\.(?:js|cjs|mjs))\b/i);
+  const jsRunMatch = rawGoal.match(/\b(?:run|execute|test)\s+(?:the\s+)?("[^"]+\.(?:js|cjs|mjs)"|'[^']+\.(?:js|cjs|mjs)'|[\w./-]+\.(?:js|cjs|mjs))(?=[\s.,!?]|$)/i);
   if (jsRunMatch) {
     pushUnique(`node ${jsRunMatch[1]}`);
   }
   if (commands.length === 0 && /\brun\s+it\b/i.test(rawGoal)) {
-    const mentionedPy = rawGoal.match(/\b([\w./-]+\.py)\b/i);
-    const mentionedJs = rawGoal.match(/\b([\w./-]+\.(?:js|cjs|mjs))\b/i);
+    const mentionedPy = rawGoal.match(/("[^"]+\.py"|'[^']+\.py'|\b[\w./-]+\.py\b)/i);
+    const mentionedJs = rawGoal.match(/("[^"]+\.(?:js|cjs|mjs)"|'[^']+\.(?:js|cjs|mjs)'|\b[\w./-]+\.(?:js|cjs|mjs)\b)/i);
     if (mentionedPy) pushUnique(`python ${mentionedPy[1]}`);
     else if (mentionedJs) pushUnique(`node ${mentionedJs[1]}`);
   }
