@@ -14,6 +14,7 @@ const { AGENT_STATES, EXECUTING_STATES } = require('./agentStates');
 const TASKS_STORAGE_KEY = 'laven.agent.tasks.v1';
 const ACTIVE_TASK_STORAGE_KEY = 'laven.agent.activeTaskId.v1';
 const DEFAULT_MAX_TASKS = 40;
+const CHECKPOINT_VERSION = 1;
 
 const FORBIDDEN_FIELDS = new Set([
   'apiKey',
@@ -115,24 +116,35 @@ class TaskPersistence {
   }
 
   _readDiskData() {
-    try {
-      const filePath = this._getStorageFilePath();
-      if (filePath && fs.existsSync(filePath)) {
-        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        if (parsed && Array.isArray(parsed.tasks)) {
-          return parsed;
+    const filePath = this._getStorageFilePath();
+    if (!filePath) return null;
+    for (const candidate of [filePath, `${filePath}.bak`]) {
+      try {
+        if (fs.existsSync(candidate)) {
+          const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+          if (parsed && Array.isArray(parsed.tasks)) {
+            return parsed;
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
     return null;
   }
 
   _writeDiskData(payload) {
     try {
       const filePath = this._getStorageFilePath();
-      if (filePath) {
-        fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
+      if (!filePath) return;
+      const serialized = JSON.stringify(payload, null, 2);
+      const tmpPath = `${filePath}.tmp`;
+      const bakPath = `${filePath}.bak`;
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      if (fs.existsSync(filePath)) {
+        try {
+          fs.copyFileSync(filePath, bakPath);
+        } catch (_) {}
       }
+      fs.renameSync(tmpPath, filePath);
     } catch (_) {}
   }
 
@@ -266,8 +278,107 @@ class TaskPersistence {
   }
 }
 
+class CheckpointManager {
+  /**
+   * Build a secret-free versioned checkpoint snapshot from task state.
+   * @param {object} task
+   * @param {object} [extras]
+   * @returns {object}
+   */
+  static buildSnapshot(task, extras = {}) {
+    const graph = extras.executionGraph || task.executionGraph || (task.plan && task.plan.executionGraph) || null;
+    const nodes = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
+    const completedSubtaskIds = nodes.filter(n => n.status === 'COMPLETED').map(n => n.id);
+    const pendingSubtaskIds = nodes.filter(n => n.status !== 'COMPLETED' && n.status !== 'CANCELLED').map(n => n.id);
+
+    return sanitizeValue({
+      version: CHECKPOINT_VERSION,
+      savedAt: new Date().toISOString(),
+      taskId: task.id,
+      goal: task.goal,
+      status: task.status,
+      workspaceRoot: task.workspaceRoot || extras.workspaceRoot || null,
+      executionGraph: graph,
+      completedSubtaskIds,
+      pendingSubtaskIds,
+      executedCommands: Array.isArray(task.executedCommands) ? task.executedCommands.slice(-30) : [],
+      proposedEdits: Array.isArray(task.proposedEdits)
+        ? task.proposedEdits.map(e => ({ filePath: e.filePath, action: e.action || 'modify', status: e.status || 'pending' }))
+        : [],
+      appliedEdits: Array.isArray(task.appliedEdits) ? task.appliedEdits.slice(-30) : [],
+      providerFailures: Array.isArray(task.providerFailures) ? task.providerFailures.slice(-20) : [],
+      providerHistory: Array.isArray(task.providerHistory) ? task.providerHistory.slice(-20) : [],
+      recoveryState: extras.recoveryState || task.recoveryState || null,
+      lastErrorRecord: extras.lastErrorRecord || task.lastErrorRecord || null
+    });
+  }
+
+  static attachCheckpoint(task, extras = {}) {
+    if (!task) return null;
+    task.checkpoint = CheckpointManager.buildSnapshot(task, extras);
+    if (extras.executionGraph) {
+      task.executionGraph = sanitizeValue(extras.executionGraph);
+    }
+    if (extras.recoveryState) {
+      task.recoveryState = sanitizeValue(extras.recoveryState);
+    }
+    if (extras.lastErrorRecord) {
+      task.lastErrorRecord = sanitizeValue(extras.lastErrorRecord);
+    }
+    return task.checkpoint;
+  }
+
+  static recordCommand(task, commandRecord) {
+    if (!task || !commandRecord) return;
+    if (!Array.isArray(task.executedCommands)) task.executedCommands = [];
+    task.executedCommands.push(sanitizeValue({
+      command: commandRecord.command,
+      exitCode: commandRecord.exitCode,
+      timedOut: Boolean(commandRecord.timedOut),
+      runningInBackground: Boolean(commandRecord.runningInBackground),
+      output: typeof commandRecord.output === 'string' ? commandRecord.output.slice(0, 1000) : '',
+      idempotencyKey: commandRecord.idempotencyKey || `${commandRecord.command}`,
+      timestamp: new Date().toISOString()
+    }));
+    if (task.executedCommands.length > 30) {
+      task.executedCommands = task.executedCommands.slice(-30);
+    }
+  }
+
+  static wasCommandSucceeded(task, command, idempotencyKey = null) {
+    if (!task || !Array.isArray(task.executedCommands)) return false;
+    const key = idempotencyKey || String(command || '').trim();
+    return task.executedCommands.some(c =>
+      c && (c.idempotencyKey === key || c.command === command) && c.exitCode === 0 && !c.timedOut
+    );
+  }
+
+  static recordProviderFailure(task, failureRecord) {
+    if (!task || !failureRecord) return;
+    if (!Array.isArray(task.providerFailures)) task.providerFailures = [];
+    task.providerFailures.push(sanitizeValue({
+      providerId: failureRecord.providerId || null,
+      model: failureRecord.model || null,
+      category: failureRecord.category || 'UNKNOWN_ERROR',
+      retryAfterSeconds: failureRecord.retryAfterSeconds || null,
+      message: failureRecord.message || '',
+      timestamp: new Date().toISOString()
+    }));
+    if (task.providerFailures.length > 20) {
+      task.providerFailures = task.providerFailures.slice(-20);
+    }
+  }
+
+  static canResume(task) {
+    if (!task || typeof task !== 'object') return false;
+    return Boolean(task.checkpoint || task.executionGraph || task.plan);
+  }
+}
+
 module.exports = {
   TaskPersistence,
+  CheckpointManager,
+  CHECKPOINT_VERSION,
   TASKS_STORAGE_KEY,
   ACTIVE_TASK_STORAGE_KEY,
   sanitizeValue,
