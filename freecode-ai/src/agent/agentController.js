@@ -948,7 +948,7 @@ class AgentController {
     if (options.planOnly === true || !task.workspaceRoot) return true;
     if (options.usePlanner === true) return true;
     if (options.previousInvestigation) return false;
-    if (options.investigationOnly === true || task.investigationOnly === true) return false;
+    if (options.investigationOnly === true || task.investigationOnly === true) return true;
     const goal = String(task.originalGoal || task.goal || '');
     const isComplexArchitectureTask = /\b(?:build\s+(?:a|an)\s+|create\s+(?:a|an)\s+.*\b(?:app|project|system|module|feature|service|dashboard)\b|architect|redesign|migrate|multi[- ]?file|refactor\s+(?:the\s+)?(?:entire|whole))\b/i.test(goal);
     return isComplexArchitectureTask;
