@@ -1214,7 +1214,7 @@ class AgentController {
     const runApprovalGatedCommand = async (cmd) => {
       if (!cmd) return null;
       const approvalId = `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const permissionMode = this.getTerminalPermissionMode();
+      const permissionMode = options.terminalPermissionMode || this.getTerminalPermissionMode();
       const check = this.permissionManager.requiresCommandApproval(task.id, cmd, approvalId, {
         workspaceRoot,
         permissionMode

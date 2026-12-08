@@ -264,6 +264,7 @@ function executeCommand(command, options = {}) {
             cwd,
             shell: true,
             windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env }
           });
         } else {
@@ -272,6 +273,7 @@ function executeCommand(command, options = {}) {
             cwd,
             shell: false,
             windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env }
           });
         }
