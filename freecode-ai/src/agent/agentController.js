@@ -1368,7 +1368,7 @@ class AgentController {
     const explicitCommandGoal = Boolean(
       options.explicitCommand ||
       (Array.isArray(options.explicitCommands) && options.explicitCommands.length > 0) ||
-      /\b(?:run|execute|install|build|compile|start|serve|dev|test|tests|pytest|npm\s+|pnpm\s+|yarn\s+|pip\s+|python3?\s+[\w./-]+\.py|node\s+[\w./-]+\.js|startup\s+errors?|build\s+failure)\b/i.test(goalText)
+      /\b(?:run|execute|install|build|compile|start|serve|dev|test|tests|pytest|npm\s+|pnpm\s+|yarn\s+|pip\s+|python3?\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.js"|'[^']+\.js'|[\w./-]+\.js)|startup\s+errors?|build\s+failure)\b/i.test(goalText)
     );
     const plannedLoopCommands = (terminalEnabled && explicitCommandGoal && !investigationOnly)
       ? planExecutionCommands(goalText, investigation, workspaceRoot, {
@@ -1554,6 +1554,22 @@ class AgentController {
         }
       }
       appliedVerification = true;
+
+      // Refresh cached investigation file contents so subsequent loop iterations see the updated disk files
+      if (investigation && Array.isArray(investigation.inspectedFiles)) {
+        for (const patchedFile of patchSet.files) {
+          if (patchedFile.action === 'delete') {
+            investigation.inspectedFiles = investigation.inspectedFiles.filter(f => f.filePath !== patchedFile.filePath);
+            continue;
+          }
+          try {
+            const refreshed = fileTools.readWorkspaceFile(workspaceRoot, patchedFile.filePath, { maxBytes: 8000 });
+            const idx = investigation.inspectedFiles.findIndex(f => f.filePath === patchedFile.filePath);
+            if (idx >= 0) investigation.inspectedFiles[idx] = refreshed;
+            else investigation.inspectedFiles.push(refreshed);
+          } catch (_) {}
+        }
+      }
 
       return { interrupted: false, applied: true, rejected: false };
     };
