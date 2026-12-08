@@ -33,7 +33,12 @@ const { Planner } = require('./planner');
 const { AGENT_ROLES, RoleRegistry } = require('./roles/agentRoles');
 const { AgentToolRegistry, DEFAULT_STAGE_03_POLICY, DEFAULT_STAGE_04_POLICY } = require('./toolRegistry');
 const { PermissionManager } = require('./permissionManager');
-const { TaskPersistence, redactSecretsFromString } = require('./taskPersistence');
+const { TaskPersistence, CheckpointManager, redactSecretsFromString } = require('./taskPersistence');
+const { ExecutionGraph, SUBTASK_STATUS } = require('./executionGraph');
+const { WorkspaceContextManager } = require('./workspaceContextManager');
+const { ErrorClassifier } = require('./errorClassifier');
+const { RecoveryEngine } = require('./recoveryEngine');
+const { VerificationEngine } = require('./verificationEngine');
 const { ReportGenerator } = require('./reportGenerator');
 const { fileTools } = require('./tools/fileTools');
 const { terminalTools } = require('./tools/terminalTools');
@@ -103,6 +108,8 @@ class AgentController {
     this._abortController = null;
     this._abortReason = null; // 'pause' | 'cancel' | null
     this._pendingApprovalWait = null; // { approvalId, resolve }
+    this._contextManagers = new Map();
+    this._inflightRoleCalls = new Map();
     this._initialized = false;
   }
 
@@ -267,7 +274,28 @@ class AgentController {
     return evt;
   }
 
+  getWorkspaceContextManager(workspaceRoot) {
+    if (!workspaceRoot) return null;
+    const key = path.resolve(workspaceRoot);
+    if (!this._contextManagers.has(key)) {
+      this._contextManagers.set(key, new WorkspaceContextManager(key));
+    }
+    return this._contextManagers.get(key);
+  }
+
+  _emitProgress(task, statusMessage, role = null, stage = null) {
+    this._emit('progress', {
+      taskId: task ? task.id : null,
+      statusMessage,
+      stage: stage || (task && task.status) || null,
+      role: role || (task && task.activeRole) || null
+    });
+  }
+
   async _saveAndBroadcast(task, eventType = 'taskUpdated') {
+    CheckpointManager.attachCheckpoint(task, {
+      workspaceRoot: task.workspaceRoot || this.workspaceRoot
+    });
     await this.persistence.saveTask(task, true);
     this._activeTask = task;
     this._emit(eventType, {
@@ -497,6 +525,26 @@ class AgentController {
    * Execute an AI role call sequentially with quota check, AbortController, and 1 bounded fallback on recoverable errors.
    */
   async _invokeRoleWithProvider(task, roleInstance, roleContext, options = {}) {
+    const requestSig = crypto
+      .createHash('sha256')
+      .update(`${task.id}:${roleInstance.roleName}:${JSON.stringify({ goal: roleContext && roleContext.goal, lastFailure: Boolean(roleContext && roleContext.lastFailureOutput), iteration: options.dedupeEpoch || 0 })}`)
+      .digest('hex')
+      .slice(0, 16);
+
+    if (options.dedupe !== false && this._inflightRoleCalls.has(requestSig)) {
+      return await this._inflightRoleCalls.get(requestSig);
+    }
+
+    const callPromise = this._invokeRoleWithProviderInternal(task, roleInstance, roleContext, options);
+    this._inflightRoleCalls.set(requestSig, callPromise);
+    try {
+      return await callPromise;
+    } finally {
+      this._inflightRoleCalls.delete(requestSig);
+    }
+  }
+
+  async _invokeRoleWithProviderInternal(task, roleInstance, roleContext, options = {}) {
     const excludedProviders = new Set();
     const attemptFailures = [];
     let freeLlmSmartDowngraded = false;
@@ -650,6 +698,18 @@ class AgentController {
           this.providerManager.setConnectionState(route.providerId, 'error');
         }
         this._recordTaskUsageFailure(task, route.providerId);
+        const structuredError = ErrorClassifier.classify(err, {
+          source: 'provider',
+          providerId: route.providerId,
+          headers: err && err.headers
+        });
+        CheckpointManager.recordProviderFailure(task, {
+          providerId: route.providerId,
+          model: route.model,
+          category: structuredError.category,
+          retryAfterSeconds: structuredError.retryAfterSeconds,
+          message: structuredError.originalError
+        });
 
         if (
           route.providerId === PROVIDERS.FREELLMAPI &&
@@ -1013,13 +1073,23 @@ class AgentController {
     this._ensureTaskDefaults(task);
     const workspaceRoot = options.workspaceRoot !== undefined ? options.workspaceRoot : task.workspaceRoot;
     const investigationOnly = options.investigationOnly === true || task.investigationOnly === true;
+    const contextManager = workspaceRoot ? this.getWorkspaceContextManager(workspaceRoot) : null;
+    const recoveryEngine = new RecoveryEngine(options.budget || {});
+    let workspaceSnapshot = null;
+    if (contextManager) {
+      try {
+        workspaceSnapshot = contextManager.refresh();
+      } catch (_) {}
+    }
 
     // ------------------------------------------------------------------
     // 1. PLANNER ROLE (Skipped for simple bug fixes & follow-ups)
     // ------------------------------------------------------------------
     if (!task.planningCompleted || !task.plan) {
+      this._emitProgress(task, 'Planning implementation...', AGENT_ROLES.PLANNER, AGENT_STATES.PLANNING);
       if (!this._shouldUsePlannerLlm(task, options)) {
         task.plan = this._buildDeterministicPlan(task, options);
+        task.executionGraph = ExecutionGraph.fromPlan(task.plan).toJSON();
         task.title = task.plan.title || task.title;
         task.planningCompleted = true;
         task.usage.strategy = 'fast_path';
@@ -1032,13 +1102,13 @@ class AgentController {
         });
       } else {
         task.usage.strategy = 'planned';
-        const workspaceScan = workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null;
+        const workspaceScan = workspaceSnapshot || (workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null);
         let planOutcome;
         try {
           planOutcome = await this._invokeRoleWithProvider(
             task,
             this.roleRegistry.get(AGENT_ROLES.PLANNER),
-            { goal: task.goal, workspaceScan },
+            { goal: task.goal, workspaceScan, workspaceContext: workspaceSnapshot },
             options
           );
         } catch (err) {
@@ -1051,6 +1121,7 @@ class AgentController {
 
         task.title = planOutcome.result.plan.title || task.title;
         task.plan = planOutcome.result.plan;
+        task.executionGraph = task.plan.executionGraph || ExecutionGraph.fromPlan(task.plan).toJSON();
         task.planningCompleted = true;
 
         this._appendEvent(task, {
@@ -1083,8 +1154,13 @@ class AgentController {
     // ------------------------------------------------------------------
     // 2. INVESTIGATOR ROLE (Bounded workspace reading, 0 extra LLM calls)
     // ------------------------------------------------------------------
-    this.transitionTaskState(task, AGENT_STATES.INVESTIGATING);
+    if (task.status !== AGENT_STATES.INVESTIGATING && isValidTransition(task.status, AGENT_STATES.INVESTIGATING)) {
+      this.transitionTaskState(task, AGENT_STATES.INVESTIGATING);
+    } else if (task.status !== AGENT_STATES.INVESTIGATING && task.status === AGENT_STATES.REVIEWING) {
+      this.transitionTaskState(task, AGENT_STATES.EDITING);
+    }
     task.activeRole = AGENT_ROLES.INVESTIGATOR;
+    this._emitProgress(task, 'Investigating workspace...', AGENT_ROLES.INVESTIGATOR, AGENT_STATES.INVESTIGATING);
     this._appendEvent(task, {
       stage: AGENT_STATES.INVESTIGATING,
       role: AGENT_ROLES.INVESTIGATOR,
@@ -1147,6 +1223,29 @@ class AgentController {
     }
 
     if (investigation) {
+      if (contextManager && !investigationOnly) {
+        try {
+          const ctx = contextManager.buildTaskContext({
+            query: task.goal,
+            targetFiles: (task.plan && task.plan.targetFiles) || [],
+            maxFiles: 6,
+            maxChars: 8000
+          });
+          investigation.architectureSummary = ctx.architecture && ctx.architecture.summaryText ? ctx.architecture.summaryText : '';
+          const seenPaths = new Set((investigation.inspectedFiles || []).map(f => f.filePath));
+          for (const extra of ctx.selectedFiles || []) {
+            if (!seenPaths.has(extra.filePath) && (investigation.inspectedFiles || []).length < 8) {
+              investigation.inspectedFiles = investigation.inspectedFiles || [];
+              investigation.inspectedFiles.push({
+                filePath: extra.filePath,
+                content: extra.content,
+                truncated: false
+              });
+              seenPaths.add(extra.filePath);
+            }
+          }
+        } catch (_) {}
+      }
       task.investigationSummary = investigation.summary || task.investigationSummary || '';
       task.investigationContext = {
         summary: task.investigationSummary,
@@ -1337,6 +1436,19 @@ class AgentController {
       parsedSummary.durationMs = execOutcome.durationMs || 0;
       parsedSummary.runningInBackground = Boolean(execOutcome.runningInBackground);
       parsedSummary.processId = execOutcome.processId || null;
+
+      recoveryEngine.recordCommandExecution();
+      CheckpointManager.recordCommand(task, {
+        command: cmd,
+        exitCode: execOutcome.exitCode,
+        timedOut: execOutcome.timedOut,
+        runningInBackground: execOutcome.runningInBackground,
+        output: execOutcome.output || ''
+      });
+      if (execOutcome.exitCode !== 0 && !execOutcome.runningInBackground) {
+        task.lastErrorRecord = ErrorClassifier.classify(execOutcome, { workspaceRoot });
+        this._emitProgress(task, 'Analyzing error...', AGENT_ROLES.TESTER, AGENT_STATES.TESTING);
+      }
 
       task.executionSummary.commandsExecuted.push({
         command: cmd,
@@ -1555,7 +1667,28 @@ class AgentController {
       }
       appliedVerification = true;
 
-      // Refresh cached investigation file contents so subsequent loop iterations see the updated disk files
+      // Refresh cached investigation file contents & WorkspaceContextManager so subsequent loop iterations see the updated disk files
+      if (contextManager) {
+        for (const patchedFile of patchSet.files) {
+          contextManager.invalidateFile(patchedFile.filePath);
+        }
+        try {
+          const verifier = new VerificationEngine({ workspaceRoot, contextManager });
+          const syntaxResults = verifier.verifySyntax(
+            patchSet.files.filter(f => f.action !== 'delete').map(f => f.filePath)
+          );
+          task.executionSummary.validationChecks = [
+            ...(task.executionSummary.validationChecks || []),
+            ...syntaxResults.map(r => ({
+              filePath: r.target,
+              checked: r.executed,
+              valid: r.passed,
+              validator: r.validator || 'deterministic',
+              limitation: r.passed ? null : r.summary
+            }))
+          ];
+        } catch (_) {}
+      }
       if (investigation && Array.isArray(investigation.inspectedFiles)) {
         for (const patchedFile of patchSet.files) {
           if (patchedFile.action === 'delete') {
@@ -2056,10 +2189,15 @@ class AgentController {
 
     await this._saveAndBroadcast(task);
 
-    if (targetState === AGENT_STATES.PLANNING && !task.plan) {
+    if ((targetState === AGENT_STATES.PLANNING && !task.plan) || (!task.executionCompleted && CheckpointManager.canResume(task) && targetState !== AGENT_STATES.WAITING_FOR_APPROVAL)) {
+      if (task.executionGraph) {
+        try {
+          task.executionGraph = ExecutionGraph.fromJSON(task.executionGraph).normalizeForResume().toJSON();
+        } catch (_) {}
+      }
       this._isExecuting = true;
       try {
-        return await this._executePipeline(task, options);
+        return await this._executePipeline(task, { ...options, isResume: true });
       } finally {
         this._isExecuting = false;
         this._abortController = null;

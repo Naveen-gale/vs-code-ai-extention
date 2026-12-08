@@ -192,6 +192,7 @@ class PlannerRole extends BaseAgentRole {
     return await planner.generatePlan({
       goal: taskContext.goal,
       workspaceScan: taskContext.workspaceScan || null,
+      workspaceContext: taskContext.workspaceContext || null,
       providerInstance: deps.providerInstance,
       model: deps.model,
       signal: deps.signal,
