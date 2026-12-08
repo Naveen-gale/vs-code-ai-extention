@@ -646,7 +646,8 @@ class ChatProvider {
           workspaceRoot: wsRoot,
           investigationOnly: readOnlyAgentRequest,
           planOnly: options.planOnly,
-          saveReport: options.saveReport
+          saveReport: options.saveReport,
+          terminalPermissionMode: options.terminalPermissionMode
         });
         return;
       }
@@ -655,7 +656,8 @@ class ChatProvider {
           workspaceRoot: wsRoot,
           investigationOnly: true,
           planOnly: options.planOnly,
-          saveReport: options.saveReport
+          saveReport: options.saveReport,
+          terminalPermissionMode: options.terminalPermissionMode
         });
         return;
       }
@@ -665,7 +667,8 @@ class ChatProvider {
           investigationOnly: false,
           previousTask: this.agentController ? this.agentController.getActiveTask() : null,
           planOnly: options.planOnly,
-          saveReport: options.saveReport
+          saveReport: options.saveReport,
+          terminalPermissionMode: options.terminalPermissionMode
         });
         return;
       }
@@ -826,6 +829,7 @@ class ChatProvider {
         investigationOnly: options.investigationOnly === true || options.planOnly === true,
         planOnly: options.planOnly,
         saveReport: options.saveReport,
+        terminalPermissionMode: options.terminalPermissionMode,
         previousInvestigation: options.previousTask ? {
           summary: options.previousTask.executionSummary?.summary || options.previousTask.investigationSummary || '',
           inspectedFiles: (
