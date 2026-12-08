@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { getDefaultModelId } = require('../config/modelRegistry');
+const { getDefaultModels } = require('../config/modelRegistry');
 const { ProviderFactory } = require('../providers/providerFactory');
 const { ModelRouter } = require('../router/modelRouter');
 const { FallbackManager } = require('../router/fallbackManager');
@@ -111,6 +112,7 @@ class AgentController {
     this._contextManagers = new Map();
     this._inflightRoleCalls = new Map();
     this._initialized = false;
+    this._activeFailoverProvider = null;
   }
 
   initialize() {
@@ -319,7 +321,9 @@ class AgentController {
     }
 
     const excluded = options.excludedProviders || new Set();
-    let candidateId = options.preferredProviderId || await this.providerManager.getValidatedActiveProvider();
+    let candidateId = this._activeFailoverProvider ||
+      options.preferredProviderId ||
+      await this.providerManager.getValidatedActiveProvider();
 
     if (!candidateId) {
       const configured = await this.providerManager.getConfiguredProviders();
@@ -431,6 +435,19 @@ class AgentController {
     }
 
     let routedModel = cfg.model || getDefaultModelId(candidateId) || meta.defaultModel;
+    const excludedModels = options.excludedModels || new Set();
+    if (excludedModels.has(routedModel)) {
+      const alternatives = getDefaultModels(candidateId);
+      const fallbackModel = alternatives.find(model => model && model.id && !excludedModels.has(model.id));
+      if (fallbackModel) {
+        routedModel = fallbackModel.id;
+        fallbackReason = fallbackReason
+          ? `${fallbackReason} Selected fallback model ${routedModel}.`
+          : `Selected fallback model ${routedModel} for ${meta.name || candidateId}.`;
+      } else {
+        excludedModels.add(routedModel);
+      }
+    }
     let routingMode = cfg.selectionMode === 'manual' ? 'manual' : 'auto';
     if (this.modelRouter && typeof this.modelRouter.route === 'function') {
       const routeResult = await this.modelRouter.route({
@@ -546,15 +563,17 @@ class AgentController {
 
   async _invokeRoleWithProviderInternal(task, roleInstance, roleContext, options = {}) {
     const excludedProviders = new Set();
+    const excludedModels = new Set();
     const attemptFailures = [];
     let freeLlmSmartDowngraded = false;
+    let lastProviderId = null;
     let attempt = 0;
     let maxAttempts = options.autoFallback === false ? 1 : 2;
     if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
       try {
         const chain = await this.fallbackManager.getPriorityChain();
         if (Array.isArray(chain) && chain.length > 1) {
-          maxAttempts = Math.min(chain.length, 6);
+          maxAttempts = Math.min(chain.length * 3, 12);
         }
       } catch (_) {}
     }
@@ -583,8 +602,11 @@ class AgentController {
         route = await this._resolveExecutionRoute({
           preferredProviderId: attempt === 1
             ? options.providerId
-            : (freeLlmSmartDowngraded && !excludedProviders.has(PROVIDERS.FREELLMAPI) ? PROVIDERS.FREELLMAPI : null),
-          excludedProviders
+            : (lastProviderId && !excludedProviders.has(lastProviderId)
+              ? lastProviderId
+              : (freeLlmSmartDowngraded && !excludedProviders.has(PROVIDERS.FREELLMAPI) ? PROVIDERS.FREELLMAPI : null)),
+          excludedProviders,
+          excludedModels
         });
         if (freeLlmSmartDowngraded && route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart') {
           route.model = 'auto';
@@ -607,6 +629,7 @@ class AgentController {
       task.model = route.model;
       task.routingMode = route.routingMode;
       task.endpoint = route.endpoint || null;
+      lastProviderId = route.providerId;
 
       if (route.fallbackReason) {
         if (!Array.isArray(task.executionSummary.providerFailovers)) {
@@ -678,6 +701,18 @@ class AgentController {
           err.code === 'EMPTY_PLAN_RESPONSE';
 
         if (isInternalParseOrPatchError) {
+          const isProviderResponseFailure =
+            err.code === 'EMPTY_RESPONSE' ||
+            err.code === 'MALFORMED_RESPONSE' ||
+            err.code === 'INVALID_RESPONSE' ||
+            err.code === 'STREAM_INTERRUPTED';
+          if (isProviderResponseFailure) {
+            excludedModels.add(route.model);
+            err.stage = 'provider_request';
+            err.providerId = route.providerId;
+            err.providerName = route.providerName;
+            err.model = route.model;
+          } else {
           if (err.usage) {
             this._recordTaskUsageSuccess(task, route.providerId, err.usage);
           }
@@ -686,6 +721,7 @@ class AgentController {
           err.providerName = route.providerName;
           err.model = route.model;
           throw err;
+          }
         }
 
         let classification = { category: 'UNKNOWN', retryAfterSeconds: null, message: err.message };
@@ -727,7 +763,16 @@ class AgentController {
           continue;
         }
 
-        excludedProviders.add(route.providerId);
+        excludedModels.add(route.model);
+        const sameProviderAlternative = getDefaultModels(route.providerId)
+          .find(model => model && model.id && !excludedModels.has(model.id));
+        const preventModelRetry =
+          classification.category === 'INVALID_API_KEY' ||
+          classification.category === 'PERMISSION_DENIED' ||
+          classification.category === 'TIMEOUT';
+        if (!sameProviderAlternative || preventModelRetry) {
+          excludedProviders.add(route.providerId);
+        }
         err.classification = err.classification || classification;
         err.stage = err.stage || defaultStageForRole(roleInstance.roleName);
         err.providerId = route.providerId;
@@ -744,6 +789,14 @@ class AgentController {
         err.attemptFailures = attemptFailures;
 
         const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category);
+        if (attempt < maxAttempts && isRecoverable && sameProviderAlternative && !preventModelRetry) {
+          this._appendEvent(task, {
+            role: roleInstance.roleName,
+            eventType: 'provider_retry',
+            message: `${route.providerName} model "${route.model}" failed (${classification.category}). Switching to model "${sameProviderAlternative.id}".`
+          });
+          continue;
+        }
         if (attempt < maxAttempts && isRecoverable && this.fallbackManager) {
           const chain = await this.fallbackManager.getPriorityChain();
           const next = chain.find(item =>
@@ -752,6 +805,10 @@ class AgentController {
             !item.isCoolingDown
           );
           if (next) {
+            if (this.providerManager) {
+              await this.providerManager.setActiveProvider(next.id);
+            }
+            this._activeFailoverProvider = next.id;
             if (!Array.isArray(task.executionSummary.providerFailovers)) {
               task.executionSummary.providerFailovers = [];
             }
@@ -877,6 +934,7 @@ class AgentController {
    */
   async startTask(goal, options = {}) {
     if (!this._initialized) this.initialize();
+    this._activeFailoverProvider = null;
 
     const trimmedGoal = redactSecretsFromString((goal || '').trim());
     if (!trimmedGoal) {

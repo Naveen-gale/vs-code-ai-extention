@@ -12,6 +12,11 @@ const ErrorCategory = {
   TIMEOUT: 'TIMEOUT',
   NETWORK_ERROR: 'NETWORK_ERROR',
   SERVER_ERROR: 'SERVER_ERROR',
+  EMPTY_RESPONSE: 'EMPTY_RESPONSE',
+  MALFORMED_RESPONSE: 'MALFORMED_RESPONSE',
+  INVALID_RESPONSE: 'INVALID_RESPONSE',
+  CONTEXT_TOO_LARGE: 'CONTEXT_TOO_LARGE',
+  STREAM_INTERRUPTED: 'STREAM_INTERRUPTED',
   UNKNOWN: 'UNKNOWN'
 };
 
@@ -150,13 +155,25 @@ class LimitTracker {
     const status = error?.status;
     const msg = (error?.message || '').toLowerCase();
     const dataStr = error?.data ? JSON.stringify(error.data).toLowerCase() : '';
+    const code = String(error?.code || '').toUpperCase();
 
     const effectiveHeaders = headers || error?.headers || null;
     const combined = `${msg} ${dataStr}`;
     let category = ErrorCategory.UNKNOWN;
     let retryAfterSeconds = this._extractRetryAfter(effectiveHeaders);
 
-    if (status === 429 || combined.includes('rate limit') || combined.includes('rate_limit') || combined.includes('too many requests')) {
+    if (code === 'EMPTY_RESPONSE' || combined.includes('empty response') || combined.includes('returned no text')) {
+      category = ErrorCategory.EMPTY_RESPONSE;
+      retryAfterSeconds = 1;
+    } else if (code === 'MALFORMED_RESPONSE' || code === 'INVALID_RESPONSE' || combined.includes('malformed json') || combined.includes('invalid json')) {
+      category = code === 'INVALID_RESPONSE' ? ErrorCategory.INVALID_RESPONSE : ErrorCategory.MALFORMED_RESPONSE;
+      retryAfterSeconds = 1;
+    } else if (code === 'STREAM_INTERRUPTED' || combined.includes('stream interrupted') || combined.includes('incomplete stream')) {
+      category = ErrorCategory.STREAM_INTERRUPTED;
+      retryAfterSeconds = 1;
+    } else if (status === 413 || combined.includes('context length') || combined.includes('context window') || combined.includes('too many tokens') || combined.includes('maximum context')) {
+      category = ErrorCategory.CONTEXT_TOO_LARGE;
+    } else if (status === 429 || combined.includes('rate limit') || combined.includes('rate_limit') || combined.includes('too many requests')) {
       if (combined.includes('quota') || combined.includes('insufficient_quota') || combined.includes('exceeded your current quota') || combined.includes('billing')) {
         category = ErrorCategory.QUOTA_EXHAUSTED;
       } else {
