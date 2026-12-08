@@ -502,6 +502,78 @@ async function test(name, fn) {
     }
   });
 
+  await test('E2E Test H (Create new file with typo/find): "creat app.py ... find even and odd nmbers" & "oky creat it now" create real app.py on disk', async () => {
+    const dir = makeMandatoryWorkspace();
+    try {
+      const { classifyIntent, IntentRoute } = require('../src/agent/intentRouter');
+      assert.strictEqual(
+        classifyIntent('creat app.py in root in that write code find even and odd nmbers', { hasWorkspace: true }).route,
+        IntentRoute.IMPLEMENT
+      );
+      assert.strictEqual(
+        classifyIntent('oky creat it now', {
+          hasWorkspace: true,
+          previousTask: { status: 'INVESTIGATION_COMPLETED', investigationCompleted: true }
+        }).route,
+        IntentRoute.IMPLEMENT
+      );
+      assert.strictEqual(
+        classifyIntent('creat file and add this code in that file', { hasWorkspace: true }).route,
+        IntentRoute.IMPLEMENT
+      );
+
+      const stack = await createStack(dir, {
+        create: () => ({
+          providerId: PROVIDERS.OPENROUTER,
+          complete: async (_msgs, cfg) => {
+            if (cfg && cfg.systemPrompt && cfg.systemPrompt.includes('Developer role')) {
+              return {
+                text: JSON.stringify({
+                  summary: 'Create app.py with even/odd number finder.',
+                  changes: [{
+                    filePath: 'app.py',
+                    action: 'create',
+                    reason: 'Create app.py as requested',
+                    newContent: 'def separate_even_odd(nums):\n    return [n for n in nums if n % 2 == 0], [n for n in nums if n % 2 != 0]\n\nprint(separate_even_odd([1, 2, 3, 4]))\n'
+                  }]
+                }),
+                usage: { totalTokens: 45 }
+              };
+            }
+            return { text: '{}', usage: { totalTokens: 10 } };
+          }
+        })
+      });
+
+      let approvalSeen = false;
+      stack.agentController.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval && evt.approval.kind === 'file_edit') {
+          approvalSeen = true;
+          setImmediate(() => {
+            stack.chatProvider.handleMessage({
+              command: 'agentDecision',
+              approvalId: evt.approval.approvalId,
+              taskId: evt.approval.taskId,
+              decision: 'approve'
+            });
+          });
+        }
+      });
+
+      await stack.chatProvider.handleMessage({
+        command: 'sendMessage',
+        text: 'creat app.py in root in that write code find even and odd nmbers'
+      });
+      const task = stack.agentController.getActiveTask();
+      assert.strictEqual(approvalSeen, true);
+      assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
+      assert.ok(fs.existsSync(path.join(dir, 'app.py')), 'app.py must actually exist on disk');
+      assert.ok(task.executionSummary.filesCreated.includes('app.py'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\n================================================================`);
   console.log(`TOTAL STAGE 04 AUDIT & E2E TESTS: ${passed + failed}`);
   console.log(`PASSED: ${passed}`);
