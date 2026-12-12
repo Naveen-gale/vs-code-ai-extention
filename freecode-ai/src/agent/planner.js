@@ -8,6 +8,7 @@
 
 const { AGENT_STATES } = require('./agentStates');
 const { PromptBuilder } = require('../chat/promptBuilder');
+const { ExecutionGraph, inferSubtaskKind } = require('./executionGraph');
 
 const ALLOWED_STEP_ROLES = new Set([
   'Planner',
@@ -49,8 +50,13 @@ Schema:
   "requiredWork": ["Inspect relevant modules", "Prepare fix", "Verify tests"],
   "steps": [
     {
+      "id": "step_1",
       "title": "Step title",
       "role": "Investigator",
+      "kind": "investigate",
+      "dependencies": [],
+      "targetFiles": ["path/to/relevant/file.js"],
+      "verificationCriteria": ["Relevant files and symbols identified"],
       "description": "Concise description"
     }
   ],
@@ -66,7 +72,9 @@ class Planner {
   static buildPrompt(goal, options = {}) {
     const cleanGoal = PromptBuilder.compactText(String(goal || ''));
     let workspaceBlock = '';
-    if (options.workspaceScan) {
+    if (options.workspaceContext && options.workspaceContext.summaryText) {
+      workspaceBlock = `\n${PromptBuilder.compactText(options.workspaceContext.summaryText)}`;
+    } else if (options.workspaceScan) {
       const filesPreview = Array.isArray(options.workspaceScan.files)
         ? options.workspaceScan.files.slice(0, 40).join(', ')
         : '';
@@ -153,23 +161,44 @@ class Planner {
       const steps = rawSteps
         .map((step, idx) => {
           if (typeof step === 'string') {
+            const stepText = step.trim();
             return {
               id: `step_${idx + 1}`,
               stepNumber: idx + 1,
-              title: step.trim().slice(0, 80),
+              title: stepText.slice(0, 80),
               role: 'Developer',
-              description: step.trim(),
+              kind: inferSubtaskKind({ title: stepText, role: 'Developer' }),
+              dependencies: idx > 0 ? [`step_${idx}`] : [],
+              targetFiles: [],
+              verificationCriteria: [],
+              description: stepText,
               status: 'pending'
             };
           }
           if (!step || typeof step !== 'object') return null;
+          const stepId = String(step.id || `step_${idx + 1}`).trim();
           const stepTitle = String(step.title || step.name || `Step ${idx + 1}`).trim();
           const stepDesc = String(step.description || step.details || stepTitle).trim();
+          const stepRole = Planner.normalizeRole(step.role);
+          const stepDeps = Array.isArray(step.dependencies)
+            ? step.dependencies.map(d => String(d || '').trim()).filter(Boolean)
+            : [];
+          const stepFiles = Array.isArray(step.targetFiles)
+            ? step.targetFiles.map(f => String(f || '').trim()).filter(Boolean)
+            : [];
+          const verificationCriteria = Array.isArray(step.verificationCriteria)
+            ? step.verificationCriteria.map(v => String(v || '').trim()).filter(Boolean)
+            : (step.verificationCriteria ? [String(step.verificationCriteria).trim()] : []);
           return {
-            id: `step_${idx + 1}`,
+            id: stepId,
             stepNumber: idx + 1,
             title: stepTitle,
-            role: Planner.normalizeRole(step.role),
+            role: stepRole,
+            kind: inferSubtaskKind({ title: stepTitle, description: stepDesc, role: stepRole, kind: step.kind, command: step.command }),
+            dependencies: stepDeps,
+            targetFiles: stepFiles,
+            command: step.command ? String(step.command).trim() : null,
+            verificationCriteria,
             description: stepDesc,
             status: 'pending'
           };
@@ -182,6 +211,10 @@ class Planner {
           stepNumber: 1,
           title: 'Inspect relevant modules',
           role: 'Investigator',
+          kind: 'investigate',
+          dependencies: [],
+          targetFiles: [],
+          verificationCriteria: ['Inspect target modules'],
           description: `Review workspace files related to "${title}".`,
           status: 'pending'
         });
@@ -195,7 +228,7 @@ class Planner {
         ? parsedJson.targetFiles.map(f => String(f || '').trim()).filter(Boolean)
         : [];
 
-      return {
+      const planResult = {
         title,
         summary,
         nextStage,
@@ -208,6 +241,8 @@ class Planner {
         steps,
         approvalNotes: String(parsedJson.approvalNotes || '').trim() || 'User approval required before workspace edits or command execution.'
       };
+      planResult.executionGraph = ExecutionGraph.fromPlan(planResult).toJSON();
+      return planResult;
     }
 
     // Fallback plain-text step parser
@@ -245,7 +280,7 @@ class Planner {
 
     const title = Planner.deriveTitle(goal);
     const goalLower = String(goal || '').toLowerCase();
-    return {
+    const fallbackPlan = {
       title,
       summary: nonStepLines[0] || `Structured plan prepared for: ${title}`,
       nextStage: AGENT_STATES.INVESTIGATING,
@@ -258,6 +293,8 @@ class Planner {
       steps: extractedSteps,
       approvalNotes: 'User approval required before workspace edits or command execution.'
     };
+    fallbackPlan.executionGraph = ExecutionGraph.fromPlan(fallbackPlan).toJSON();
+    return fallbackPlan;
   }
 
   static async generatePlan({
@@ -267,7 +304,9 @@ class Planner {
     signal = null,
     taskType = 'agent',
     workspaceScan = null,
-    contextSummary = ''
+    workspaceContext = null,
+    contextSummary = '',
+    maxTokens = 650
   }) {
     if (!goal || typeof goal !== 'string' || !goal.trim()) {
       throw new Error('Task goal cannot be empty.');
@@ -278,13 +317,14 @@ class Planner {
 
     const { systemPrompt, messages, estimatedInputTokens } = Planner.buildPrompt(goal, {
       workspaceScan,
+      workspaceContext,
       contextSummary
     });
 
     const response = await providerInstance.complete(messages, {
       systemPrompt,
       model: model || providerInstance.model,
-      maxTokens: 200,
+      maxTokens: Number.isFinite(maxTokens) ? maxTokens : 650,
       temperature: 0.2,
       signal,
       taskType

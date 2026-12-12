@@ -183,6 +183,6 @@
     }
   },
   "scripts": {
-    "test": "node ./test/day1.test.js && node ./test/upgrade.test.js && node ./test/multiProvider.test.js && node ./test/day2Ui.test.js && node ./test/newProviders.test.js && node ./test/autocomplete.test.js && node ./test/quotaAndInline.test.js && node ./test/freeLLMAPI.test.js && node ./test/chatUiOutput.test.js && node ./test/chatHistory.test.js && node ./test/agentStage01.test.js && node ./test/unifiedAgentChat.test.js && node ./test/workspaceInvestigator.test.js && node ./test/stage03FileEditing.test.js && node ./test/stage03ErrorAndContinuity.test.js && node ./test/stage03Overhaul.test.js"
+    "test": "node ./test/day1.test.js && node ./test/upgrade.test.js && node ./test/multiProvider.test.js && node ./test/day2Ui.test.js && node ./test/newProviders.test.js && node ./test/autocomplete.test.js && node ./test/quotaAndInline.test.js && node ./test/freeLLMAPI.test.js && node ./test/chatUiOutput.test.js && node ./test/chatHistory.test.js && node ./test/agentStage01.test.js && node ./test/unifiedAgentChat.test.js && node ./test/workspaceInvestigator.test.js && node ./test/stage03FileEditing.test.js && node ./test/stage03ErrorAndContinuity.test.js && node ./test/stage03Overhaul.test.js && node ./test/stage04TerminalAndLoop.test.js && node ./test/stage04AuditAndE2E.test.js && node ./test/stage04AutonomousEngine.test.js && node ./test/failover.test.js && node ./test/universalFailover.test.js"
   }
 }

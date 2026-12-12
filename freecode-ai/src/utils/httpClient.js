@@ -111,9 +111,15 @@ async function request(url, options = {}, timeoutMs = 30000) {
     let data;
     const parsingStartedAt = process.hrtime.bigint();
     try {
+      if (!rawText || rawText.trim().length === 0) {
+        throw new HttpError('Provider returned an empty response.', 502, null, response.headers);
+      }
       data = JSON.parse(rawText);
-    } catch {
-      data = rawText;
+    } catch (parseError) {
+      if (parseError instanceof HttpError) throw parseError;
+      const malformed = new HttpError('Provider returned malformed JSON.', 502, rawText, response.headers);
+      malformed.code = 'MALFORMED_RESPONSE';
+      throw malformed;
     } finally {
       if (typeof onResponseParsed === 'function') {
         onResponseParsed(Number(process.hrtime.bigint() - parsingStartedAt) / 1e6);

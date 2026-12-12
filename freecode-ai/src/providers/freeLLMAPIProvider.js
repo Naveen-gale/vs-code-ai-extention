@@ -4,9 +4,98 @@ function textContent(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
-    .filter(part => part && (part.type === 'text' || part.type === 'output_text') && typeof part.text === 'string')
+    .filter(part => part && (part.type === 'text' || part.type === 'output_text' || part.type === 'input_text') && typeof part.text === 'string')
     .map(part => part.text)
     .join('');
+}
+
+/**
+ * Normalize text extraction across /chat/completions, /responses, and /messages schemas.
+ * Rejects empty, malformed, tool-call-only, or error payloads.
+ */
+function extractFreeLLMResponse(rawData) {
+  let data = rawData;
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (!trimmed) {
+      const empty = new Error('FreeLLMAPI returned an empty response body.');
+      empty.code = 'EMPTY_RESPONSE';
+      throw empty;
+    }
+    try {
+      data = JSON.parse(trimmed);
+    } catch (_) {
+      const malformed = new Error('FreeLLMAPI returned malformed JSON response.');
+      malformed.code = 'MALFORMED_RESPONSE';
+      throw malformed;
+    }
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    const invalid = new Error('FreeLLMAPI returned an invalid response structure.');
+    invalid.code = 'INVALID_RESPONSE';
+    throw invalid;
+  }
+
+  if (data.error) {
+    const msg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
+    const err = new Error(msg || 'FreeLLMAPI returned an error payload.');
+    err.code = data.error.code || 'INVALID_RESPONSE';
+    err.status = data.error.status || 502;
+    err.data = data;
+    throw err;
+  }
+
+  // 1. /chat/completions schema
+  const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+  let finishReason = choice?.finish_reason || data.stop_reason || data.status || 'stop';
+  let text = '';
+
+  if (choice) {
+    if (choice.tool_calls || choice.function_call || choice.message?.tool_calls || choice.message?.function_call) {
+      text = '';
+    } else if (typeof choice.message?.content === 'string') {
+      text = choice.message.content;
+    } else if (Array.isArray(choice.message?.content)) {
+      text = textContent(choice.message.content);
+    } else if (typeof choice.text === 'string') {
+      text = choice.text;
+    }
+  }
+
+  // 2. /responses schema (output_text or output[].content[])
+  if (!text && typeof data.output_text === 'string') {
+    text = data.output_text;
+  }
+  if (!text && Array.isArray(data.output)) {
+    const parts = [];
+    for (const item of data.output) {
+      if (!item) continue;
+      if (typeof item.text === 'string') parts.push(item.text);
+      else if (Array.isArray(item.content)) parts.push(textContent(item.content));
+      else if (typeof item.content === 'string') parts.push(item.content);
+    }
+    text = parts.join('');
+    if (!choice && data.status && data.status !== 'completed') {
+      finishReason = data.status;
+    }
+  }
+
+  // 3. /messages schema (content[] or completion)
+  if (!text && Array.isArray(data.content)) {
+    text = textContent(data.content);
+  }
+  if (!text && typeof data.completion === 'string') {
+    text = data.completion;
+  }
+
+  if (unusableFinishReason(finishReason) || !text || !text.trim()) {
+    const error = new Error('FreeLLMAPI returned an empty or invalid chat response.');
+    error.code = text && text.trim() ? 'INVALID_RESPONSE' : 'EMPTY_RESPONSE';
+    throw error;
+  }
+
+  return { text, finishReason, usage: data.usage || null };
 }
 
 function assistantChoiceText(choice) {
@@ -121,15 +210,9 @@ class FreeLLMAPIProvider {
       maxResponseBytes: config.maxResponseBytes
     }, config.timeoutMs || 90000);
 
-    const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
-    const finishReason = choice?.finish_reason || 'stop';
-    let text = '';
-    if (typeof choice?.message?.content === 'string') text = choice.message.content;
-    else if (typeof choice?.text === 'string') text = choice.text;
-
-    const usage = data?.usage;
-    const promptTokens = usage?.prompt_tokens || 0;
-    const completionTokens = usage?.completion_tokens || 0;
+    const { text, finishReason, usage } = extractFreeLLMResponse(data);
+    const promptTokens = usage?.prompt_tokens || usage?.input_tokens || 0;
+    const completionTokens = usage?.completion_tokens || usage?.output_tokens || 0;
     const totalTokens = usage?.total_tokens || promptTokens + completionTokens;
     const isEstimated = totalTokens === 0;
     const finalUsage = isEstimated ? {
@@ -143,6 +226,71 @@ class FreeLLMAPIProvider {
       text,
       usage: finalUsage,
       finishReason,
+      model: modelName,
+      provider: this.providerId
+    };
+  }
+
+  async completeResponses(messages, config = {}) {
+    if (!this.apiKey) throw new Error('FreeLLMAPI unified API token is not configured.');
+    this._validateBaseUrl();
+    const modelName = config.model || this.model;
+    if (!modelName) throw new Error('No FreeLLMAPI model is selected.');
+
+    const input = [];
+    if (config.systemPrompt) input.push({ role: 'system', content: config.systemPrompt });
+    for (const message of messages || []) {
+      input.push({
+        role: message.role === 'model' ? 'assistant' : message.role,
+        content: message.content || ''
+      });
+    }
+
+    const data = await httpClient.request(`${this.baseUrl}/responses`, {
+      method: 'POST',
+      headers: this._headers({ 'X-FreeLLM-Task-Type': config.taskType || 'chat' }),
+      body: JSON.stringify({
+        model: modelName,
+        input,
+        temperature: config.temperature !== undefined ? config.temperature : 0.7,
+        max_output_tokens: config.maxTokens || 2048
+      }),
+      signal: config.signal
+    }, config.timeoutMs || 90000);
+
+    const { text, finishReason, usage } = extractFreeLLMResponse(data);
+    return {
+      text,
+      usage: usage ? {
+        promptTokens: usage.input_tokens || usage.prompt_tokens || 0,
+        completionTokens: usage.output_tokens || usage.completion_tokens || 0,
+        totalTokens: usage.total_tokens || 0,
+        isEstimated: !usage.total_tokens
+      } : { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: true },
+      finishReason,
+      model: modelName,
+      provider: this.providerId
+    };
+  }
+
+  async createEmbedding(input, config = {}) {
+    if (!this.apiKey) throw new Error('FreeLLMAPI unified API token is not configured.');
+    this._validateBaseUrl();
+    const modelName = config.model || this.model || 'text-embedding-3-small';
+    const data = await httpClient.request(`${this.baseUrl}/embeddings`, {
+      method: 'POST',
+      headers: this._headers(),
+      body: JSON.stringify({ model: modelName, input }),
+      signal: config.signal
+    }, config.timeoutMs || 30000);
+    if (!data || !Array.isArray(data.data) || data.data.length === 0 || !Array.isArray(data.data[0]?.embedding)) {
+      const err = new Error('FreeLLMAPI returned an invalid embeddings response.');
+      err.code = 'INVALID_RESPONSE';
+      throw err;
+    }
+    return {
+      embeddings: data.data.map(item => item.embedding),
+      usage: data.usage || { promptTokens: 0, totalTokens: 0, isEstimated: true },
       model: modelName,
       provider: this.providerId
     };
@@ -261,6 +409,8 @@ class FreeLLMAPIProvider {
       let hasToolCalls = false;
       let responseBytes = 0;
       let firstTokenReported = false;
+      let sawDone = false;
+      let sawFinishReason = false;
       const maxResponseBytes = Number.isFinite(config.maxResponseBytes) && config.maxResponseBytes > 0
         ? Math.floor(config.maxResponseBytes)
         : 1024 * 1024;
@@ -269,16 +419,30 @@ class FreeLLMAPIProvider {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) return;
         const payload = trimmed.slice(5).trim();
-        if (!payload || payload === '[DONE]') return;
+        if (!payload) return;
+        if (payload === '[DONE]') {
+          sawDone = true;
+          return;
+        }
 
-        const event = JSON.parse(payload);
+        let event;
+        try {
+          event = JSON.parse(payload);
+        } catch (_) {
+          const malformed = new Error('FreeLLMAPI returned malformed streaming JSON.');
+          malformed.code = 'MALFORMED_RESPONSE';
+          throw malformed;
+        }
         if (event?.error) {
           const message = typeof event.error === 'string' ? event.error : event.error.message;
           throw new Error(message || 'FreeLLMAPI streaming request failed.');
         }
         const choice = Array.isArray(event?.choices) ? event.choices[0] : null;
         if (!choice) return;
-        if (choice.finish_reason) finishReason = choice.finish_reason;
+        if (choice.finish_reason) {
+          finishReason = choice.finish_reason;
+          sawFinishReason = true;
+        }
         if (choice.tool_calls || choice.delta?.tool_calls || choice.delta?.function_call) hasToolCalls = true;
 
         const chunk = typeof choice.delta?.content === 'string'
@@ -317,6 +481,16 @@ class FreeLLMAPIProvider {
       }
       if (buffer.trim()) consumeLine(buffer);
       if (hasToolCalls || unusableFinishReason(finishReason)) text = '';
+      if (!text.trim()) {
+        const empty = new Error('FreeLLMAPI returned an empty or invalid streaming response.');
+        empty.code = 'EMPTY_RESPONSE';
+        throw empty;
+      }
+      if (!sawDone && !sawFinishReason) {
+        const interrupted = new Error('FreeLLMAPI streaming response ended before completion.');
+        interrupted.code = 'STREAM_INTERRUPTED';
+        throw interrupted;
+      }
       return { text, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: true }, finishReason, model: modelName, provider: this.providerId };
     } catch (error) {
       if (error.name === 'AbortError') {

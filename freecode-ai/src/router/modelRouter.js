@@ -37,17 +37,24 @@ class ModelRouter {
       }
 
       let model;
-      if (taskType === 'inline') model = 'auto:fast';
-      else if (taskType === 'agent' || taskType === 'code') model = 'auto:smart';
+      if (taskType === 'inline' || request.complexity === 'simple') model = 'auto:fast';
+      else if (taskType === 'agent' || taskType === 'code' || request.complexity === 'complex') model = 'auto:smart';
       else model = 'auto';
 
-      return { providerId, model, mode: 'auto', reason: `FreeLLMAPI ${taskType} routing` };
+      return {
+        providerId,
+        model,
+        mode: 'auto',
+        maxContextTokens: model === 'auto:fast' ? 16000 : 64000,
+        reason: `FreeLLMAPI ${taskType} routing`
+      };
     }
 
     return {
       providerId,
       model: request.model || cfg.model,
       mode: cfg.selectionMode === 'auto' ? 'auto' : 'manual',
+      maxContextTokens: 32000,
       reason: 'Existing provider routing'
     };
   }
