@@ -78,7 +78,7 @@ function classifyTerminalResult(execResult, options = {}) {
   let recoverable = Boolean(base.recoverable);
   let confidence = 0.8;
 
-  if (execResult && execResult.commandNotFound) {
+  if (execResult && execResult.commandNotFound && base.category !== TerminalErrorCategory.MISSING_DEPENDENCY) {
     category = AgentErrorCategory.MISSING_COMMAND;
     likelyCause = `Required executable not found in PATH for command: ${execResult.command || ''}`.trim();
     suggestedNextAction = 'stop_and_report';

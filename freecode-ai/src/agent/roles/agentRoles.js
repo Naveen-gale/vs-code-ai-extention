@@ -7,6 +7,7 @@
  * All workspace edits and terminal executions pass strictly through approval gates.
  */
 
+const fs = require('fs');
 const path = require('path');
 const { AGENT_STATES } = require('../agentStates');
 const { PromptBuilder } = require('../../chat/promptBuilder');
@@ -47,6 +48,7 @@ Strict rules:
 - Preserve all existing function signatures, public APIs, imports, comments, formatting, and unrelated code.
 - Do not invent functions, classes, imports, variables, or dependencies that do not exist.
 - If no file changes are needed, return "changes": [] and populate "findings".
+- When creating a large multi-file project that cannot fit cleanly in one response, create the first cohesive batch of files and set "hasMoreChanges": true so Laven continues with the remaining files before building.
 
 Schema:
 {
@@ -54,6 +56,7 @@ Schema:
   "findings": ["Optional review/bug findings"],
   "assumptions": ["Optional assumptions or uncertainties"],
   "suggestedCommand": "Optional verification command such as npm test or null",
+  "hasMoreChanges": false,
   "changes": [
     {
       "filePath": "relative/path/to/file.js",
@@ -423,19 +426,29 @@ class DeveloperRole extends BaseAgentRole {
         .map(f => String(f || '').replace(/\\/g, '/'))
     );
 
+    const isScaffoldOrCreate = /\b(?:create|creat|scaffold|frontend|react|vite|dashboard|full\s+setup|complete)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
+    const createdFilesSet = new Set(
+      (Array.isArray(taskContext.createdFiles) ? taskContext.createdFiles : [])
+        .map(f => String(f || '').replace(/\\/g, '/'))
+    );
     const inspectedFiles = Array.isArray(investigation.inspectedFiles) ? investigation.inspectedFiles : [];
     const prioritizedFiles = [...inspectedFiles].sort((a, b) => {
       const aNorm = String(a.filePath || '').replace(/\\/g, '/');
       const bNorm = String(b.filePath || '').replace(/\\/g, '/');
-      const aScore = (goalText.includes(path.basename(aNorm).toLowerCase()) ? 100 : 0) + (planTargets.has(aNorm) ? 50 : 0);
-      const bScore = (goalText.includes(path.basename(bNorm).toLowerCase()) ? 100 : 0) + (planTargets.has(bNorm) ? 50 : 0);
+      const aScore = (goalText.includes(path.basename(aNorm).toLowerCase()) ? 100 : 0) +
+        (planTargets.has(aNorm) ? 50 : 0) +
+        (createdFilesSet.has(aNorm) ? 40 : 0);
+      const bScore = (goalText.includes(path.basename(bNorm).toLowerCase()) ? 100 : 0) +
+        (planTargets.has(bNorm) ? 50 : 0) +
+        (createdFilesSet.has(bNorm) ? 40 : 0);
       return bScore - aScore;
     });
 
-    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : 8000;
+    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : (isScaffoldOrCreate ? 14000 : 8000);
+    const maxInspectedCount = isScaffoldOrCreate ? 8 : 3;
     const inspectedBlocks = [];
     let usedChars = 0;
-    for (const file of prioritizedFiles.slice(0, 3)) {
+    for (const file of prioritizedFiles.slice(0, maxInspectedCount)) {
       const block = formatBoundedLineNumberedContext(file, searchHits, Math.min(5000, Math.max(1500, maxContextChars - usedChars)));
       if (usedChars + block.length > maxContextChars && inspectedBlocks.length > 0) break;
       inspectedBlocks.push(block);
@@ -457,6 +470,7 @@ class DeveloperRole extends BaseAgentRole {
       ? `\n\nLatest failure/output:\n${taskContext.lastFailureOutput.slice(-1500)}`
       : '';
 
+    const existingList = Array.isArray(investigation.files) ? investigation.files : [];
     const prompt = [
       `Original user request: ${taskContext.originalGoal || taskContext.goal}`,
       taskContext.goal && taskContext.originalGoal && taskContext.goal !== taskContext.originalGoal
@@ -465,14 +479,14 @@ class DeveloperRole extends BaseAgentRole {
       taskContext.plan && taskContext.plan.summary ? `Plan: ${taskContext.plan.summary}` : '',
       investigationSummary ? `Investigation:\n${investigationSummary}` : '',
       searchEvidence ? `Hits:\n${searchEvidence}` : '',
-      `Files: ${(investigation.files || []).slice(0, 20).join(', ')}`,
+      `Existing workspace files (DO NOT use action "create" on these; use "modify" only if changing them): ${existingList.slice(0, 40).join(', ') || '(none)'}`,
       inspectedText ? `\nFile Contents (1-based lines):\n${inspectedText}` : '',
       errorContext
     ].filter(Boolean).join('\n');
 
     const allowDelete = /\b(delete|remove)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
     const allowRewrite = /\b(rewrite|replace\s+entire\s+file|regenerate\s+file)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
-    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || 1024);
+    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || (isScaffoldOrCreate ? 4096 : 1536));
 
     const RETRYABLE_PATCH_CODES = new Set([
       'RESPONSE_PARSE_ERROR',
@@ -480,14 +494,26 @@ class DeveloperRole extends BaseAgentRole {
       'MALFORMED_LINE_RANGE',
       'UNNECESSARY_FULL_REWRITE',
       'SYNTAX_VALIDATION_FAILED',
-      'UNRELATED_CODE_REMOVED'
+      'UNRELATED_CODE_REMOVED',
+      'CREATE_TARGET_EXISTS',
+      'FILE_NOT_FOUND'
     ]);
 
     const messages = [{ role: 'user', content: prompt }];
     let totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: false };
     let lastError = null;
 
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    const PATCH_ALIGNMENT_CODES = new Set([
+      'AMBIGUOUS_EXPECTED_TEXT',
+      'MALFORMED_LINE_RANGE',
+      'CREATE_TARGET_EXISTS',
+      'FILE_NOT_FOUND',
+      'UNNECESSARY_FULL_REWRITE'
+    ]);
+    const maxDeveloperAttempts = 3;
+    let lastAttemptChanges = [];
+
+    for (let attempt = 1; attempt <= maxDeveloperAttempts; attempt++) {
       if (deps.signal && deps.signal.aborted) {
         const abortErr = new Error('Developer task was cancelled.');
         abortErr.name = 'AbortError';
@@ -524,6 +550,7 @@ class DeveloperRole extends BaseAgentRole {
       try {
         const parsed = stripThinkingAndParseJson(response ? response.text : '');
         const rawChanges = Array.isArray(parsed.changes) ? parsed.changes : [];
+        lastAttemptChanges = rawChanges;
         if (rawChanges.length === 0 && taskContext.editsRequired && attempt < 2 && !(deps.signal && deps.signal.aborted)) {
           messages.push({ role: 'assistant', content: String((response && response.text) || '').slice(0, 1500) });
           messages.push({
@@ -543,6 +570,18 @@ class DeveloperRole extends BaseAgentRole {
           const norm = typeof ch.filePath === 'string' ? ch.filePath.replace(/\\/g, '/').replace(/^\.\//, '') : '';
           if (norm && seenFiles.has(norm)) {
             continue;
+          }
+          // Skip redundant no-op 'create' when the exact same content already exists on disk
+          if (ch.action === 'create' && norm && taskContext.workspaceRoot && typeof ch.newContent === 'string') {
+            const existingPath = path.resolve(taskContext.workspaceRoot, norm);
+            if (fs.existsSync(existingPath)) {
+              try {
+                const diskText = fs.readFileSync(existingPath, 'utf8');
+                if (diskText === ch.newContent) {
+                  continue;
+                }
+              } catch (_) {}
+            }
           }
           if (norm) seenFiles.add(norm);
           changes.push(ch);
@@ -570,17 +609,38 @@ class DeveloperRole extends BaseAgentRole {
           findings: Array.isArray(parsed.findings) ? parsed.findings : [],
           assumptions: Array.isArray(parsed.assumptions) ? parsed.assumptions : [],
           suggestedCommand: parsed.suggestedCommand ? String(parsed.suggestedCommand).trim() : null,
+          hasMoreChanges: Boolean(parsed.hasMoreChanges),
           patchSet,
           usage: totalUsage,
           attempts: attempt
         };
       } catch (err) {
         lastError = err;
-        if (attempt < 2 && RETRYABLE_PATCH_CODES.has(err.code) && !(deps.signal && deps.signal.aborted)) {
+        const canRetryParse = attempt < 2 && RETRYABLE_PATCH_CODES.has(err.code);
+        const canRetryPatchAlignment = attempt < maxDeveloperAttempts && PATCH_ALIGNMENT_CODES.has(err.code);
+        if ((canRetryParse || canRetryPatchAlignment) && !(deps.signal && deps.signal.aborted)) {
+          let freshContextSnippet = '';
+          if (PATCH_ALIGNMENT_CODES.has(err.code) && taskContext.workspaceRoot) {
+            const candidatePaths = new Set();
+            if (err.filePath) candidatePaths.add(err.filePath);
+            for (const ch of lastAttemptChanges || []) {
+              if (ch && typeof ch.filePath === 'string') candidatePaths.add(ch.filePath);
+            }
+            const blocks = [];
+            for (const fp of Array.from(candidatePaths).slice(0, 4)) {
+              try {
+                const diskFile = fileTools.readWorkspaceFile(taskContext.workspaceRoot, fp, { maxBytes: 8000, useCache: false });
+                blocks.push(formatBoundedLineNumberedContext(diskFile, [], 4000));
+              } catch (_) {}
+            }
+            if (blocks.length > 0) {
+              freshContextSnippet = `\n\nExact current 1-based file contents on disk (use these exact lines for "modify" edits, and NEVER emit "create" for files that already exist):\n${blocks.join('\n\n')}`;
+            }
+          }
           messages.push({ role: 'assistant', content: String((response && response.text) || '').slice(0, 1500) });
           messages.push({
             role: 'user',
-            content: `Your previous response failed validation (${err.code}: ${err.message}). Return ONLY valid JSON with accurate 1-based line numbers and targeted "edits" matching the exact original lines.`
+            content: `Your previous response failed validation (${err.code}: ${err.message}). Return ONLY valid JSON with accurate 1-based line numbers and targeted "edits" matching the exact original lines.${freshContextSnippet}`
           });
           continue;
         }

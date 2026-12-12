@@ -62,7 +62,11 @@ class ReportGenerator {
       if (Array.isArray(results.proposedFiles) && results.proposedFiles.length) {
         lines.push(`\n**File**\n${results.proposedFiles.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
       }
-      lines.push('\n**Status**\nFile not changed unless verified otherwise.');
+      if (created.length > 0 || modified.length > 0 || deleted.length > 0) {
+        lines.push('\n**Status**\nEarlier approved files were applied before the later step failed.');
+      } else {
+        lines.push('\n**Status**\nFile not changed unless verified otherwise.');
+      }
     } else if (task.status === AGENT_STATES.WAITING_FOR_APPROVAL || task.status === AGENT_STATES.PAUSED || (task.planningCompleted && !task.executionCompleted)) {
       if (task.pendingApproval && task.pendingApproval.kind === 'file_edit') {
         lines.push(`**Proposed Fix**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);

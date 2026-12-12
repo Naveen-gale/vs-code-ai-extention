@@ -8,6 +8,8 @@
  * - Integrates safely with VS Code Terminal APIs without touching unrelated user terminals.
  */
 
+const fs = require('fs');
+const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const vscode = require('vscode');
 const {
@@ -23,12 +25,39 @@ const activeProcesses = new Map(); // processId -> record
 const taskTerminalSessions = new Map(); // taskId -> vscode.Terminal (if created)
 const executableCache = new Map(); // requestedExe -> resolvedExe
 
+function buildEnhancedEnv() {
+  const env = { ...process.env };
+  if (process.platform !== 'win32') return env;
+
+  const currentPath = env.Path || env.PATH || '';
+  const parts = currentPath.split(';').map(p => p.trim()).filter(Boolean);
+  const lowerSet = new Set(parts.map(p => p.toLowerCase()));
+  const candidates = [
+    path.dirname(process.execPath),
+    'C:\\Program Files\\nodejs',
+    env.APPDATA ? path.join(env.APPDATA, 'npm') : null,
+    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs', 'nodejs') : null
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    if (!lowerSet.has(dir.toLowerCase()) && fs.existsSync(dir)) {
+      parts.push(dir);
+      lowerSet.add(dir.toLowerCase());
+    }
+  }
+  const joined = parts.join(';');
+  env.PATH = joined;
+  env.Path = joined;
+  return env;
+}
+
 function isExecutableAvailable(bin) {
   try {
     const res = spawnSync(bin, ['--version'], {
       windowsHide: true,
       timeout: 1500,
-      stdio: 'ignore'
+      stdio: 'ignore',
+      env: buildEnhancedEnv()
     });
     return !res.error && res.status === 0;
   } catch (_) {
@@ -36,9 +65,50 @@ function isExecutableAvailable(bin) {
   }
 }
 
+function resolveTimeoutConfig(policy, options = {}) {
+  if (Number.isFinite(options.timeoutMs)) {
+    return {
+      maxTimeoutMs: options.timeoutMs,
+      idleTimeoutMs: options.idleTimeoutMs || options.timeoutMs
+    };
+  }
+  const category = policy && policy.category ? policy.category : 'unknown';
+  const exe = policy && policy.parsed ? policy.parsed.baseExecutable : '';
+  const arg0 = (policy && policy.parsed && policy.parsed.args && policy.parsed.args[0]) ? policy.parsed.args[0].toLowerCase() : '';
+  const arg1 = (policy && policy.parsed && policy.parsed.args && policy.parsed.args[1]) ? policy.parsed.args[1].toLowerCase() : '';
+
+  if (category === 'package_install' || (exe === 'npx' && /^create-/.test(arg0))) {
+    return { maxTimeoutMs: 300000, idleTimeoutMs: 120000 };
+  }
+  if (
+    category === 'safe_test' ||
+    /^(?:build|bundle|compile|typecheck)$/.test(arg1) ||
+    /^(?:vite|webpack|tsc|esbuild|rollup|next)$/.test(exe)
+  ) {
+    return { maxTimeoutMs: 180000, idleTimeoutMs: 90000 };
+  }
+  return { maxTimeoutMs: 60000, idleTimeoutMs: 60000 };
+}
+
 function resolveExecutableAlias(exe) {
   const base = String(exe || '').trim();
-  const lower = base.toLowerCase().replace(/\.exe$/, '');
+  const lower = base.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
+  if (process.platform === 'win32' && ['npm', 'npx', 'pnpm', 'yarn', 'node'].includes(lower)) {
+    if (executableCache.has(lower)) {
+      return executableCache.get(lower);
+    }
+    const ext = lower === 'node' ? '.exe' : '.cmd';
+    const env = buildEnhancedEnv();
+    const pathDirs = (env.PATH || '').split(';').filter(Boolean);
+    for (const dir of pathDirs) {
+      const candidate = path.join(dir, `${lower}${ext}`);
+      if (fs.existsSync(candidate)) {
+        executableCache.set(lower, candidate);
+        return candidate;
+      }
+    }
+    return base;
+  }
   if (!['python', 'python3', 'py'].includes(lower)) {
     return base;
   }
@@ -198,6 +268,23 @@ function executeCommand(command, options = {}) {
   }
 
   const cwd = options.workspaceRoot ? policy.workingDirectory : (options.workingDirectory || process.cwd());
+  if (!options.spawnFn && (!cwd || !fs.existsSync(cwd))) {
+    const missingCwdMsg = `Working directory does not exist: ${cwd}`;
+    return Promise.resolve({
+      command: trimmed,
+      workingDirectory: cwd,
+      exitCode: 1,
+      stdout: '',
+      stderr: missingCwdMsg,
+      output: missingCwdMsg,
+      timedOut: false,
+      cancelled: false,
+      commandNotFound: false,
+      runningInBackground: false,
+      processId: `proc_${Date.now()}`,
+      durationMs: 0
+    });
+  }
   const taskId = options.taskId || null;
   const isServer = Boolean(options.isServer || policy.isLongRunning || isLongRunningServerCommand(policy.parsed.effectiveCommand));
 
@@ -223,7 +310,9 @@ function executeCommand(command, options = {}) {
     }
   }
 
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 45000;
+  const timeoutCfg = resolveTimeoutConfig(policy, options);
+  const timeoutMs = timeoutCfg.maxTimeoutMs;
+  const idleTimeoutMs = timeoutCfg.idleTimeoutMs;
   const serverStartupWaitMs = Number.isFinite(options.serverStartupWaitMs) ? options.serverStartupWaitMs : 2500;
   const runSpawn = options.spawnFn || spawn;
   const startedAt = Date.now();
@@ -253,19 +342,25 @@ function executeCommand(command, options = {}) {
         child = runSpawn(trimmed, {
           cwd,
           shell: true,
-          env: { ...process.env }
+          env: buildEnhancedEnv()
         });
       } else {
         const exe = resolveExecutableAlias(policy.parsed.executable);
         const args = policy.parsed.args || [];
+        const env = buildEnhancedEnv();
         const needsWinCmdShell = process.platform === 'win32' && /^(?:npm|npx|pnpm|yarn|pytest)$/i.test(policy.parsed.baseExecutable);
         if (needsWinCmdShell) {
-          child = runSpawn(policy.parsed.effectiveCommand, {
+          const quotedExe = exe.includes(' ') ? `"${exe}"` : exe;
+          const cmdBody = /^(?:npm|npx|pnpm|yarn)$/i.test(policy.parsed.baseExecutable) && exe !== policy.parsed.executable
+            ? `${quotedExe} ${args.map(a => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`.trim()
+            : policy.parsed.effectiveCommand;
+          child = runSpawn('cmd.exe', ['/d', '/s', '/c', `"${cmdBody}"`], {
             cwd,
-            shell: true,
+            shell: false,
+            windowsVerbatimArguments: true,
             windowsHide: true,
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env }
+            env
           });
         } else {
           // Argument-based process execution without shell interpolation
@@ -274,7 +369,7 @@ function executeCommand(command, options = {}) {
             shell: false,
             windowsHide: true,
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env }
+            env
           });
         }
       }
@@ -334,6 +429,7 @@ function executeCommand(command, options = {}) {
 
     const cleanupTimersAndListeners = () => {
       clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
       if (serverReadyTimer) clearTimeout(serverReadyTimer);
       if (options.signal && onAbort) {
         options.signal.removeEventListener('abort', onAbort);
@@ -360,8 +456,21 @@ function executeCommand(command, options = {}) {
       });
     };
 
+    let idleTimer = null;
+    const resetIdleTimer = () => {
+      if (settled || !Number.isFinite(idleTimeoutMs) || idleTimeoutMs >= timeoutMs) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killChildTree(child);
+      }, idleTimeoutMs);
+    };
+    resetIdleTimer();
+
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
+        resetIdleTimer();
         procRecord.stdout = appendBounded(procRecord.stdout, chunk);
         if (vsSession && typeof vsSession.write === 'function') {
           vsSession.write(redactTerminalOutput(chunk.toString('utf8')));
@@ -376,6 +485,7 @@ function executeCommand(command, options = {}) {
     }
     if (child.stderr) {
       child.stderr.on('data', (chunk) => {
+        resetIdleTimer();
         procRecord.stderr = appendBounded(procRecord.stderr, chunk);
         if (vsSession && typeof vsSession.write === 'function') {
           vsSession.write(redactTerminalOutput(chunk.toString('utf8')));
@@ -446,17 +556,26 @@ function executeCommand(command, options = {}) {
       settled = true;
       cleanupTimersAndListeners();
       const stdoutRedacted = redactTerminalOutput(procRecord.stdout);
-      const stderrRedacted = redactTerminalOutput(procRecord.stderr);
+      let stderrRedacted = redactTerminalOutput(procRecord.stderr);
+      if (timedOut) {
+        const timeoutNote = `Command "${trimmed}" timed out after ${Math.round((Date.now() - startedAt) / 1000)}s.`;
+        stderrRedacted = stderrRedacted ? `${timeoutNote}\n${stderrRedacted}` : timeoutNote;
+      }
       const combined = [stdoutRedacted.trim(), stderrRedacted.trim()].filter(Boolean).join('\n');
+      const commandNotFound = Boolean(
+        procRecord.exitCode !== 0 &&
+        /\b(?:is not recognized as an internal or external command|operable program or batch file|command not found)\b/i.test(stderrRedacted)
+      );
       resolve({
         command: trimmed,
         workingDirectory: cwd,
-        exitCode: procRecord.exitCode,
+        exitCode: commandNotFound ? 127 : procRecord.exitCode,
         stdout: stdoutRedacted,
         stderr: stderrRedacted,
         output: combined,
         timedOut,
         cancelled,
+        commandNotFound,
         runningInBackground: false,
         processId,
         durationMs: Date.now() - startedAt
@@ -479,5 +598,6 @@ module.exports = {
   stopProcess,
   stopTaskProcesses,
   getTaskProcesses,
-  getOrCreateTerminalSession
+  getOrCreateTerminalSession,
+  resolveTimeoutConfig
 };

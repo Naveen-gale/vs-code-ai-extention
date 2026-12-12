@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { TextDecoder } = require('util');
 
 const MAX_PATCH_BYTES = 1024 * 1024;
-const MAX_PATCH_FILES = 20;
+const MAX_PATCH_FILES = 35;
 const MAX_EDIT_FILE_BYTES = 256 * 1024;
 const GENERATED_DIRS = new Set([
   'node_modules', 'dist', 'build', 'out', 'target', 'coverage', 'generated',
@@ -101,9 +101,27 @@ function applyTargetedEdits(oldContent, edits) {
       if (matches.length === 1) {
         effectiveStart = matches[0].start;
         effectiveEnd = matches[0].end;
+      } else if (matches.length === 0 && expectedNormalized.trim().length > 0 && expectedLines.length <= lines.length) {
+        const expectedTrimmed = expectedLines.map(l => l.trim()).join('\n');
+        const trimmedMatches = [];
+        for (let i = 0; i <= lines.length - expectedLines.length; i++) {
+          if (lines.slice(i, i + expectedLines.length).map(l => l.trim()).join('\n') === expectedTrimmed) {
+            trimmedMatches.push({ start: i + 1, end: i + expectedLines.length });
+          }
+        }
+        if (trimmedMatches.length === 1) {
+          effectiveStart = trimmedMatches[0].start;
+          effectiveEnd = trimmedMatches[0].end;
+        } else {
+          const err = new Error(`Ambiguous or stale expectedText at lines ${startLine}-${endLine}.`);
+          err.code = 'AMBIGUOUS_EXPECTED_TEXT';
+          err.actualPreview = actualNormalized.slice(0, 400);
+          throw err;
+        }
       } else {
         const err = new Error(`Ambiguous or stale expectedText at lines ${startLine}-${endLine}.`);
         err.code = 'AMBIGUOUS_EXPECTED_TEXT';
+        err.actualPreview = actualNormalized.slice(0, 400);
         throw err;
       }
     }
@@ -311,7 +329,12 @@ function preparePatchSet(proposedChanges, options = {}) {
         err.code = 'MALFORMED_PATCH';
         throw err;
       }
-      newContent = applyTargetedEdits(oldContent, change.edits);
+      try {
+        newContent = applyTargetedEdits(oldContent, change.edits);
+      } catch (editErr) {
+        if (!editErr.filePath) editErr.filePath = normalized;
+        throw editErr;
+      }
     } else {
       if (typeof change.newContent !== 'string') {
         const err = new Error(`A newContent string is required for "${normalized}".`);
