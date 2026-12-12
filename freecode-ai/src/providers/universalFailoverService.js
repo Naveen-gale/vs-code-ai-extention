@@ -13,6 +13,7 @@ const { ModelDiscovery } = require('./modelDiscovery');
 const { FallbackManager } = require('../router/fallbackManager');
 const { LimitTracker, ErrorCategory } = require('../usage/limitTracker');
 const { redactSecretsFromString } = require('../agent/taskPersistence');
+const { getSharedHealthMonitor } = require('./providerHealthMonitor');
 
 const sharedLimitTracker = new LimitTracker();
 
@@ -66,7 +67,8 @@ class UniversalFailoverService {
     usageTracker = null,
     quotaManager = null,
     fallbackManager = null,
-    providerFactory = ProviderFactory
+    providerFactory = ProviderFactory,
+    healthMonitor = null
   } = {}) {
     this.providerManager = providerManager;
     this.secretManager = secretManager;
@@ -74,6 +76,7 @@ class UniversalFailoverService {
     this.quotaManager = quotaManager;
     this.fallbackManager = fallbackManager || (providerManager ? new FallbackManager(providerManager, usageTracker) : null);
     this.providerFactory = providerFactory;
+    this.healthMonitor = healthMonitor || getSharedHealthMonitor(providerManager);
   }
 
   classify(error, headers = null) {
@@ -137,6 +140,7 @@ class UniversalFailoverService {
       const key = `${providerId}:${model}`;
       if (excludedModels.has(key) || excludedModels.has(model)) return;
       if (seen.has(key)) return;
+      if (this.healthMonitor && !this.healthMonitor.isCandidateAvailable(providerId, model)) return;
       seen.add(key);
       candidates.push({
         providerId,
@@ -249,6 +253,7 @@ class UniversalFailoverService {
       const modelKey = `${candidate.providerId}:${candidate.model}`;
       if (excludedModels.has(modelKey)) continue;
       if (!this._isProviderHealthy(candidate.providerId)) continue;
+      if (this.healthMonitor && !this.healthMonitor.isCandidateAvailable(candidate.providerId, candidate.model)) continue;
 
       const meta = PROVIDER_METADATA[candidate.providerId] || { name: candidate.providerId, requiresApiKey: false };
       let apiKey = null;
@@ -290,6 +295,7 @@ class UniversalFailoverService {
       }
 
       let providerInstance;
+      const startedAt = Date.now();
       try {
         providerInstance = this.providerFactory.create(candidate.providerId, {
           apiKey,
@@ -374,6 +380,7 @@ class UniversalFailoverService {
           await this.usageTracker.recordSuccess(candidate.providerId, candidate.model, usage, options);
         }
         this.providerManager.setConnectionState(candidate.providerId, 'connected');
+        if (this.healthMonitor) this.healthMonitor.recordSuccess(candidate.providerId, candidate.model, Date.now() - startedAt);
 
         if (options.persistSwitch === true) {
           await this.providerManager.setActiveProvider(candidate.providerId);
@@ -424,6 +431,7 @@ class UniversalFailoverService {
         }
 
         const policy = getRecoveryPolicy(classification.category);
+        if (this.healthMonitor) this.healthMonitor.recordFailure(candidate.providerId, candidate.model, classification);
         excludedModels.add(modelKey);
         if (policy.excludeProvider) {
           excludedProviders.add(candidate.providerId);
@@ -437,6 +445,14 @@ class UniversalFailoverService {
           retryAfterSeconds: classification.retryAfterSeconds || null,
           message: redactSecretsFromString(error.message || '')
         });
+        // Callers that wrap a side-effecting action must opt in to replay.
+        // This protects tool calls/terminal actions from being run twice by a
+        // provider switch while still recording a recoverable checkpoint.
+        if (options.nonIdempotent === true) {
+          error.code = error.code || 'NON_IDEMPOTENT_REQUEST_FAILED';
+          error.failures = failures;
+          throw error;
+        }
         previousCandidate = candidate;
       }
     }
@@ -461,6 +477,30 @@ class UniversalFailoverService {
       stream: true,
       onChunk
     });
+  }
+
+  /** Reset a cooldown after a credential/config change. This sends no request. */
+  recheckHealth(providerId, modelId) {
+    return this.healthMonitor.recheck(providerId, modelId);
+  }
+
+  /**
+   * Opt-in inference diagnostic. Normal routing never invokes this probe.
+   * It is intentionally limited to one candidate so it cannot create hidden
+   * traffic against fallback providers.
+   */
+  async diagnose(providerId, modelId, options = {}) {
+    this.recheckHealth(providerId, modelId);
+    const result = await this.execute([{ role: 'user', content: options.prompt || 'Reply with OK.' }], {
+      initialProvider: providerId,
+      initialModel: modelId,
+      systemPrompt: 'Health diagnostic. Reply with a short plain-text response only.',
+      maxAttempts: 1,
+      skipDiscovery: true,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal
+    });
+    return { ...this.healthMonitor.get(providerId, modelId), result };
   }
 }
 
