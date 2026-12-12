@@ -52,6 +52,8 @@ class ReportGenerator {
       } else {
         lines.push('**Cancelled**\nNo files were modified.');
       }
+    } else if (task.status === AGENT_STATES.BLOCKED) {
+      lines.push(`**Blocked**\n${redactSecretsFromString(task.error || 'Execution stopped safely by loop policy.')}`);
     } else if (task.status === AGENT_STATES.FAILED) {
       lines.push(`**Failed**\n${task.applicationStatus === 'PATCH_FAILED' ? 'The patch could not be applied safely.' : 'The requested task could not be completed.'}`);
       if (task.error) {
@@ -60,7 +62,11 @@ class ReportGenerator {
       if (Array.isArray(results.proposedFiles) && results.proposedFiles.length) {
         lines.push(`\n**File**\n${results.proposedFiles.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
       }
-      lines.push('\n**Status**\nFile not changed unless verified otherwise.');
+      if (created.length > 0 || modified.length > 0 || deleted.length > 0) {
+        lines.push('\n**Status**\nEarlier approved files were applied before the later step failed.');
+      } else {
+        lines.push('\n**Status**\nFile not changed unless verified otherwise.');
+      }
     } else if (task.status === AGENT_STATES.WAITING_FOR_APPROVAL || task.status === AGENT_STATES.PAUSED || (task.planningCompleted && !task.executionCompleted)) {
       if (task.pendingApproval && task.pendingApproval.kind === 'file_edit') {
         lines.push(`**Proposed Fix**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
@@ -107,6 +113,7 @@ class ReportGenerator {
       task.status !== AGENT_STATES.INVESTIGATION_COMPLETED &&
       task.status !== AGENT_STATES.FAILED &&
       task.status !== AGENT_STATES.CANCELLED &&
+      task.status !== AGENT_STATES.BLOCKED &&
       task.planningCompleted &&
       !task.executionCompleted &&
       plan &&
@@ -155,7 +162,15 @@ class ReportGenerator {
     if (executedCmds.length > 0) {
       lines.push('\n**Commands Executed**');
       for (const cmd of executedCmds) {
-        lines.push(`- \`${redactSecretsFromString(cmd.command)}\` (exit code ${cmd.exitCode})`);
+        const bg = cmd.runningInBackground ? ' [running]' : '';
+        lines.push(`- \`${redactSecretsFromString(cmd.command)}\` (exit code ${cmd.exitCode}${bg})`);
+      }
+    }
+
+    if (Array.isArray(results.providerFailovers) && results.providerFailovers.length > 0) {
+      lines.push('\n**Provider Failover**');
+      for (const fo of results.providerFailovers) {
+        lines.push(`- Switched ${fo.fromProviderName ? `from ${fo.fromProviderName} ` : ''}to ${fo.toProviderName || fo.toProvider} (${fo.reason})`);
       }
     }
 
@@ -166,8 +181,8 @@ class ReportGenerator {
         if (testResult.summaryText) {
           lines.push(`- Details: ${redactSecretsFromString(testResult.summaryText)}`);
         }
-        if (!testResult.passed && testResult.output) {
-          const tail = redactSecretsFromString(testResult.output).slice(-1200).trim();
+        if (testResult.output && testResult.output.trim()) {
+          const tail = redactSecretsFromString(testResult.output).slice(-800).trim();
           if (tail) {
             lines.push(`\n\`\`\`text\n${tail}\n\`\`\``);
           }

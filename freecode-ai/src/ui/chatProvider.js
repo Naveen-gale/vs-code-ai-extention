@@ -73,6 +73,13 @@ class ChatProvider {
             isAgent: true,
             message: 'Laven is working...'
           });
+        } else if (payload.type === 'terminalRunning' && payload.command) {
+          this.postMessage({
+            type: 'status',
+            status: 'thinking',
+            isAgent: true,
+            message: `Running: ${payload.command}`
+          });
         }
       });
     }
@@ -152,6 +159,25 @@ class ChatProvider {
         }
         break;
 
+      case 'setTerminalPermissionMode':
+        if (this.agentController && typeof this.agentController.setTerminalPermissionMode === 'function') {
+          const mode = await this.agentController.setTerminalPermissionMode(message.mode);
+          this.postMessage({ type: 'terminalPermissionModeUpdated', mode });
+        }
+        break;
+
+      case 'attachActiveFile': {
+        const wsRoot = this._getWorkspaceRoot();
+        const activeDoc = vscode && vscode.window && vscode.window.activeTextEditor
+          ? vscode.window.activeTextEditor.document
+          : null;
+        if (activeDoc && activeDoc.uri && activeDoc.uri.fsPath) {
+          const rel = wsRoot ? path.relative(wsRoot, activeDoc.uri.fsPath).replace(/\\/g, '/') : path.basename(activeDoc.uri.fsPath);
+          this.postMessage({ type: 'attachFileReference', filePath: rel });
+        }
+        break;
+      }
+
       case 'stopAgentTask':
       case 'cancelAgentTask':
         if (this.agentController) {
@@ -198,7 +224,8 @@ class ChatProvider {
         await this.handleUserMessage(message.text, {
           forceRoute: message.forceRoute,
           planOnly: message.planOnly,
-          saveReport: message.saveReport
+          saveReport: message.saveReport,
+          terminalPermissionMode: message.terminalPermissionMode
         });
         break;
 
@@ -461,6 +488,9 @@ class ChatProvider {
       type: 'init',
       state: {
         ...state,
+        terminalPermissionMode: this.agentController && typeof this.agentController.getTerminalPermissionMode === 'function'
+          ? this.agentController.getTerminalPermissionMode()
+          : 'manual',
         messages: this.chatController ? this.chatController.getMessages() : [],
         models,
         chatHistory: (this.chatController && typeof this.chatController.getHistorySummary === 'function')
@@ -497,7 +527,12 @@ class ChatProvider {
     const state = await this.chatController.getState();
     this.postMessage({
       type: 'stateUpdated',
-      state
+      state: {
+        ...state,
+        terminalPermissionMode: this.agentController && typeof this.agentController.getTerminalPermissionMode === 'function'
+          ? this.agentController.getTerminalPermissionMode()
+          : 'manual'
+      }
     });
   }
 
@@ -546,6 +581,12 @@ class ChatProvider {
     if (trimmed === '/test-ratelimit' || trimmed === '/simulate-failover') {
       await this.handleSimulateFailover('Simulated HTTP 429: Too Many Requests (Rate limit reached)', 'Hello from failover test!');
       return;
+    }
+
+    if (options.terminalPermissionMode && this.agentController && typeof this.agentController.setTerminalPermissionMode === 'function') {
+      try {
+        await this.agentController.setTerminalPermissionMode(options.terminalPermissionMode);
+      } catch (_) {}
     }
 
     // 2. Local zero-LLM intent routing between Chat, Coding Agent, and Clarification
@@ -599,12 +640,14 @@ class ChatProvider {
       }
 
       if (decision.route === IntentRoute.AGENT) {
-        const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed);
+        const readOnlyAgentRequest = /\b(?:find\s+and\s+fix|find\s+(?:the\s+)?bug|investigate|review\s+my\s+code|diagnose)\b/i.test(trimmed) &&
+          !/\b(?:install|build|startup\s+errors?|dev\s+server|test\.py|hf_test\.py|propose\s+(?:a\s+)?fix)\b/i.test(trimmed);
         await this._handleAgentTaskInChat(trimmed, decision.effectiveGoal, {
           workspaceRoot: wsRoot,
           investigationOnly: readOnlyAgentRequest,
           planOnly: options.planOnly,
-          saveReport: options.saveReport
+          saveReport: options.saveReport,
+          terminalPermissionMode: options.terminalPermissionMode
         });
         return;
       }
@@ -613,7 +656,8 @@ class ChatProvider {
           workspaceRoot: wsRoot,
           investigationOnly: true,
           planOnly: options.planOnly,
-          saveReport: options.saveReport
+          saveReport: options.saveReport,
+          terminalPermissionMode: options.terminalPermissionMode
         });
         return;
       }
@@ -623,7 +667,8 @@ class ChatProvider {
           investigationOnly: false,
           previousTask: this.agentController ? this.agentController.getActiveTask() : null,
           planOnly: options.planOnly,
-          saveReport: options.saveReport
+          saveReport: options.saveReport,
+          terminalPermissionMode: options.terminalPermissionMode
         });
         return;
       }
@@ -784,6 +829,7 @@ class ChatProvider {
         investigationOnly: options.investigationOnly === true || options.planOnly === true,
         planOnly: options.planOnly,
         saveReport: options.saveReport,
+        terminalPermissionMode: options.terminalPermissionMode,
         previousInvestigation: options.previousTask ? {
           summary: options.previousTask.executionSummary?.summary || options.previousTask.investigationSummary || '',
           inspectedFiles: (

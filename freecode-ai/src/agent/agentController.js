@@ -19,7 +19,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { getDefaultModelId } = require('../config/modelRegistry');
+const { getDefaultModels } = require('../config/modelRegistry');
 const { ProviderFactory } = require('../providers/providerFactory');
+const { UniversalFailoverService, getRecoveryPolicy } = require('../providers/universalFailoverService');
 const { ModelRouter } = require('../router/modelRouter');
 const { FallbackManager } = require('../router/fallbackManager');
 const {
@@ -31,12 +33,19 @@ const {
 } = require('./agentStates');
 const { Planner } = require('./planner');
 const { AGENT_ROLES, RoleRegistry } = require('./roles/agentRoles');
-const { AgentToolRegistry, DEFAULT_STAGE_03_POLICY } = require('./toolRegistry');
+const { AgentToolRegistry, DEFAULT_STAGE_03_POLICY, DEFAULT_STAGE_04_POLICY } = require('./toolRegistry');
 const { PermissionManager } = require('./permissionManager');
-const { TaskPersistence, redactSecretsFromString } = require('./taskPersistence');
+const { TaskPersistence, CheckpointManager, redactSecretsFromString } = require('./taskPersistence');
+const { ExecutionGraph, SUBTASK_STATUS } = require('./executionGraph');
+const { WorkspaceContextManager } = require('./workspaceContextManager');
+const { ErrorClassifier } = require('./errorClassifier');
+const { RecoveryEngine } = require('./recoveryEngine');
+const { VerificationEngine } = require('./verificationEngine');
 const { ReportGenerator } = require('./reportGenerator');
 const { fileTools } = require('./tools/fileTools');
+const { terminalTools } = require('./tools/terminalTools');
 const { testRunner } = require('./tools/testRunner');
+const { LOOP_STATES, planExecutionCommands, runExecutionLoop } = require('./executionLoop');
 const { PromptBuilder } = require('../chat/promptBuilder');
 
 const RECOVERABLE_CATEGORIES = new Set([
@@ -47,7 +56,16 @@ const RECOVERABLE_CATEGORIES = new Set([
   'TIMEOUT',
   'INVALID_API_KEY',
   'PERMISSION_DENIED',
-  'MODEL_NOT_FOUND'
+  'MODEL_NOT_FOUND',
+  'UNSUPPORTED_MODEL',
+  'PROVIDER_UNAVAILABLE',
+  'EMPTY_RESPONSE',
+  'MALFORMED_RESPONSE',
+  'INVALID_RESPONSE',
+  'STREAM_INTERRUPTED',
+  'CONTEXT_TOO_LARGE',
+  'RESPONSE_PARSE_ERROR',
+  'EMPTY_PLAN_RESPONSE'
 ]);
 
 const STAGE_LABELS = Object.freeze({
@@ -78,7 +96,9 @@ class AgentController {
     this._providerFactory = deps.providerFactory || ProviderFactory;
     this._spawnFn = deps.spawnFn || null;
 
-    this.permissionManager = deps.permissionManager || new PermissionManager();
+    this.permissionManager = deps.permissionManager || new PermissionManager({
+      storage: this.context ? this.context.globalState : null
+    });
     this.modelRouter = deps.modelRouter || new ModelRouter({
       providerManager: this.providerManager,
       secretManager: this.secretManager,
@@ -89,7 +109,7 @@ class AgentController {
     this.persistence = deps.persistence || new TaskPersistence(this.context);
     this.toolRegistry = deps.toolRegistry || AgentToolRegistry.createDefault({
       permissionManager: this.permissionManager,
-      stagePolicy: DEFAULT_STAGE_03_POLICY
+      stagePolicy: deps.stagePolicy || DEFAULT_STAGE_04_POLICY
     });
     this.roleRegistry = deps.roleRegistry || RoleRegistry.createDefault(Planner);
 
@@ -99,7 +119,10 @@ class AgentController {
     this._abortController = null;
     this._abortReason = null; // 'pause' | 'cancel' | null
     this._pendingApprovalWait = null; // { approvalId, resolve }
+    this._contextManagers = new Map();
+    this._inflightRoleCalls = new Map();
     this._initialized = false;
+    this._activeFailoverProvider = null;
   }
 
   initialize() {
@@ -169,6 +192,21 @@ class AgentController {
     };
   }
 
+  getTerminalPermissionMode() {
+    return this.permissionManager && typeof this.permissionManager.getTerminalPermissionMode === 'function'
+      ? this.permissionManager.getTerminalPermissionMode()
+      : 'manual';
+  }
+
+  async setTerminalPermissionMode(mode) {
+    if (this.permissionManager && typeof this.permissionManager.setTerminalPermissionMode === 'function') {
+      const updated = await this.permissionManager.setTerminalPermissionMode(mode);
+      this._emit('permissionModeChanged', { mode: updated });
+      return updated;
+    }
+    return 'manual';
+  }
+
   _cloneSafe(obj) {
     return JSON.parse(JSON.stringify(obj));
   }
@@ -188,6 +226,10 @@ class AgentController {
       filesDeleted: [],
       proposedFiles: [],
       commandsExecuted: [],
+      completedCommands: [],
+      providerFailovers: [],
+      runningProcesses: [],
+      loopIterations: 0,
       testResult: null,
       limitations: [],
       rejectionNote: null,
@@ -244,7 +286,28 @@ class AgentController {
     return evt;
   }
 
+  getWorkspaceContextManager(workspaceRoot) {
+    if (!workspaceRoot) return null;
+    const key = path.resolve(workspaceRoot);
+    if (!this._contextManagers.has(key)) {
+      this._contextManagers.set(key, new WorkspaceContextManager(key));
+    }
+    return this._contextManagers.get(key);
+  }
+
+  _emitProgress(task, statusMessage, role = null, stage = null) {
+    this._emit('progress', {
+      taskId: task ? task.id : null,
+      statusMessage,
+      stage: stage || (task && task.status) || null,
+      role: role || (task && task.activeRole) || null
+    });
+  }
+
   async _saveAndBroadcast(task, eventType = 'taskUpdated') {
+    CheckpointManager.attachCheckpoint(task, {
+      workspaceRoot: task.workspaceRoot || this.workspaceRoot
+    });
     await this.persistence.saveTask(task, true);
     this._activeTask = task;
     this._emit(eventType, {
@@ -268,7 +331,9 @@ class AgentController {
     }
 
     const excluded = options.excludedProviders || new Set();
-    let candidateId = options.preferredProviderId || await this.providerManager.getValidatedActiveProvider();
+    let candidateId = this._activeFailoverProvider ||
+      options.preferredProviderId ||
+      await this.providerManager.getValidatedActiveProvider();
 
     if (!candidateId) {
       const configured = await this.providerManager.getConfiguredProviders();
@@ -380,6 +445,19 @@ class AgentController {
     }
 
     let routedModel = cfg.model || getDefaultModelId(candidateId) || meta.defaultModel;
+    const excludedModels = options.excludedModels || new Set();
+    if (excludedModels.has(routedModel)) {
+      const alternatives = getDefaultModels(candidateId);
+      const fallbackModel = alternatives.find(model => model && model.id && !excludedModels.has(model.id));
+      if (fallbackModel) {
+        routedModel = fallbackModel.id;
+        fallbackReason = fallbackReason
+          ? `${fallbackReason} Selected fallback model ${routedModel}.`
+          : `Selected fallback model ${routedModel} for ${meta.name || candidateId}.`;
+      } else {
+        excludedModels.add(routedModel);
+      }
+    }
     let routingMode = cfg.selectionMode === 'manual' ? 'manual' : 'auto';
     if (this.modelRouter && typeof this.modelRouter.route === 'function') {
       const routeResult = await this.modelRouter.route({
@@ -474,16 +552,46 @@ class AgentController {
    * Execute an AI role call sequentially with quota check, AbortController, and 1 bounded fallback on recoverable errors.
    */
   async _invokeRoleWithProvider(task, roleInstance, roleContext, options = {}) {
-    const excludedProviders = new Set();
+    const requestSig = crypto
+      .createHash('sha256')
+      .update(`${task.id}:${roleInstance.roleName}:${JSON.stringify({ goal: roleContext && roleContext.goal, lastFailure: Boolean(roleContext && roleContext.lastFailureOutput), iteration: options.dedupeEpoch || 0 })}`)
+      .digest('hex')
+      .slice(0, 16);
+
+    if (options.dedupe !== false && this._inflightRoleCalls.has(requestSig)) {
+      return await this._inflightRoleCalls.get(requestSig);
+    }
+
+    const callPromise = this._invokeRoleWithProviderInternal(task, roleInstance, roleContext, options);
+    this._inflightRoleCalls.set(requestSig, callPromise);
+    try {
+      return await callPromise;
+    } finally {
+      this._inflightRoleCalls.delete(requestSig);
+    }
+  }
+
+  async _invokeRoleWithProviderInternal(task, roleInstance, roleContext, options = {}) {
+    const taskExcludedProviders = task._excludedProviders instanceof Set
+      ? task._excludedProviders
+      : (task._excludedProviders = new Set());
+    const taskExcludedModels = task._excludedModels instanceof Set
+      ? task._excludedModels
+      : (task._excludedModels = new Set());
+
+    const excludedProviders = new Set(taskExcludedProviders);
+    const excludedModels = new Set(taskExcludedModels);
     const attemptFailures = [];
     let freeLlmSmartDowngraded = false;
+    let lastProviderId = null;
+    let lastParseError = null;
     let attempt = 0;
-    let maxAttempts = options.autoFallback === false ? 1 : 2;
+    let maxAttempts = options.autoFallback === false ? 1 : 3;
     if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
       try {
         const chain = await this.fallbackManager.getPriorityChain();
-        if (Array.isArray(chain) && chain.length > 1) {
-          maxAttempts = Math.min(chain.length, 4);
+        if (Array.isArray(chain) && chain.length > 0) {
+          maxAttempts = Math.min(Math.max(chain.length * 3, 4), 12);
         }
       } catch (_) {}
     }
@@ -512,14 +620,23 @@ class AgentController {
         route = await this._resolveExecutionRoute({
           preferredProviderId: attempt === 1
             ? options.providerId
-            : (freeLlmSmartDowngraded && !excludedProviders.has(PROVIDERS.FREELLMAPI) ? PROVIDERS.FREELLMAPI : null),
-          excludedProviders
+            : (lastProviderId && !excludedProviders.has(lastProviderId)
+              ? lastProviderId
+              : (freeLlmSmartDowngraded && !excludedProviders.has(PROVIDERS.FREELLMAPI) ? PROVIDERS.FREELLMAPI : null)),
+          excludedProviders,
+          excludedModels
         });
         if (freeLlmSmartDowngraded && route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart') {
           route.model = 'auto';
           if (route.providerInstance) route.providerInstance.model = 'auto';
         }
       } catch (routeErr) {
+        if (lastParseError && attemptFailures.length <= 1) {
+          if (lastParseError.code === 'RESPONSE_PARSE_ERROR' || lastParseError.code === 'EMPTY_PLAN_RESPONSE') {
+            lastParseError.classification = { category: lastParseError.code, message: lastParseError.message };
+          }
+          throw lastParseError;
+        }
         if (!routeErr.stage) routeErr.stage = defaultStageForRole(roleInstance.roleName);
         if (attemptFailures.length > 0) {
           routeErr.attemptFailures = attemptFailures;
@@ -536,8 +653,19 @@ class AgentController {
       task.model = route.model;
       task.routingMode = route.routingMode;
       task.endpoint = route.endpoint || null;
+      lastProviderId = route.providerId;
 
       if (route.fallbackReason) {
+        if (!Array.isArray(task.executionSummary.providerFailovers)) {
+          task.executionSummary.providerFailovers = [];
+        }
+        task.executionSummary.providerFailovers.push({
+          toProvider: route.providerId,
+          toProviderName: route.providerName,
+          reason: route.fallbackReason,
+          role: roleInstance.roleName,
+          timestamp: new Date().toISOString()
+        });
         this._appendEvent(task, {
           role: roleInstance.roleName,
           eventType: 'fallback',
@@ -589,14 +717,35 @@ class AgentController {
           return { interrupted: true };
         }
 
-        const isInternalParseOrPatchError =
-          err.stage === 'response_parsing' ||
+        const isPatchGenError =
           err.stage === 'patch_generation' ||
+          err.code === 'MISSING_PATCH_PROPERTY' ||
+          err.code === 'AMBIGUOUS_EXPECTED_TEXT' ||
+          err.code === 'FILE_NOT_FOUND' ||
+          err.code === 'PATH_OUTSIDE_WORKSPACE';
+
+        const isResponseParseError =
+          err.stage === 'response_parsing' ||
           err.code === 'RESPONSE_PARSE_ERROR' ||
           err.code === 'INVALID_PATCH_JSON' ||
-          err.code === 'EMPTY_PLAN_RESPONSE';
+          err.code === 'EMPTY_PLAN_RESPONSE' ||
+          err.code === 'EMPTY_RESPONSE' ||
+          err.code === 'MALFORMED_RESPONSE' ||
+          err.code === 'INVALID_RESPONSE' ||
+          err.code === 'STREAM_INTERRUPTED';
 
-        if (isInternalParseOrPatchError) {
+        if (isPatchGenError && !isResponseParseError) {
+          if (err.usage) {
+            this._recordTaskUsageSuccess(task, route.providerId, err.usage);
+          }
+          err.stage = err.stage || 'patch_generation';
+          err.providerId = route.providerId;
+          err.providerName = route.providerName;
+          err.model = route.model;
+          throw err;
+        }
+
+        if (isResponseParseError) {
           if (err.usage) {
             this._recordTaskUsageSuccess(task, route.providerId, err.usage);
           }
@@ -604,39 +753,78 @@ class AgentController {
           err.providerId = route.providerId;
           err.providerName = route.providerName;
           err.model = route.model;
-          throw err;
+          lastParseError = err;
+          if (!err.code) err.code = 'MALFORMED_RESPONSE';
         }
+
+        const failoverSvc = new UniversalFailoverService({
+          providerManager: this.providerManager,
+          secretManager: this.secretManager,
+          usageTracker: this.usageTracker,
+          quotaManager: this.quotaManager,
+          fallbackManager: this.fallbackManager,
+          providerFactory: this._providerFactory
+        });
 
         let classification = { category: 'UNKNOWN', retryAfterSeconds: null, message: err.message };
         if (this.quotaManager) {
           classification = await this.quotaManager.recordFailure(route.providerId, route.model, err, err.headers || null);
         } else if (this.usageTracker) {
           classification = await this.usageTracker.recordFailure(route.providerId, route.model, err, err.headers || null);
+        } else {
+          classification = failoverSvc.classify(err, err.headers || null);
         }
-        if (this.providerManager) {
+        if (this.providerManager && ['INVALID_API_KEY', 'PERMISSION_DENIED', 'NETWORK_ERROR', 'SERVER_ERROR'].includes(classification.category)) {
           this.providerManager.setConnectionState(route.providerId, 'error');
         }
         this._recordTaskUsageFailure(task, route.providerId);
+        const structuredError = ErrorClassifier.classify(err, {
+          source: 'provider',
+          providerId: route.providerId,
+          headers: err && err.headers
+        });
+        CheckpointManager.recordProviderFailure(task, {
+          providerId: route.providerId,
+          model: route.model,
+          category: structuredError.category,
+          retryAfterSeconds: structuredError.retryAfterSeconds,
+          message: structuredError.originalError
+        });
 
         if (
           route.providerId === PROVIDERS.FREELLMAPI &&
           route.model === 'auto:smart' &&
-          classification.category === 'TIMEOUT' &&
+          (classification.category === 'TIMEOUT' || isResponseParseError) &&
           !freeLlmSmartDowngraded
         ) {
           freeLlmSmartDowngraded = true;
+          excludedModels.add(route.model);
+          excludedModels.add(`${route.providerId}:${route.model}`);
           maxAttempts += 1;
           this._appendEvent(task, {
             role: roleInstance.roleName,
             eventType: 'provider_retry',
-            message: 'FreeLLMAPI (auto:smart) timed out. Retrying with FreeLLMAPI (auto).'
+            message: `FreeLLMAPI (auto:smart) failed (${classification.category}). Switching to FreeLLMAPI (auto).`
           });
           continue;
         }
 
-        excludedProviders.add(route.providerId);
+        excludedModels.add(route.model);
+        excludedModels.add(`${route.providerId}:${route.model}`);
+        taskExcludedModels.add(`${route.providerId}:${route.model}`);
+
+        const policy = getRecoveryPolicy(classification.category);
+        const sameProviderAlternative = getDefaultModels(route.providerId)
+          .find(model => model && model.id && !excludedModels.has(model.id) && !excludedModels.has(`${route.providerId}:${model.id}`));
+
+        if (policy.excludeProvider || !sameProviderAlternative) {
+          excludedProviders.add(route.providerId);
+          if (classification.category === 'INVALID_API_KEY' || classification.category === 'PERMISSION_DENIED') {
+            taskExcludedProviders.add(route.providerId);
+          }
+        }
         err.classification = err.classification || classification;
-        err.stage = err.stage || defaultStageForRole(roleInstance.roleName);
+        err.stage = isResponseParseError ? 'response_parsing' : (err.stage || defaultStageForRole(roleInstance.roleName));
         err.providerId = route.providerId;
         err.providerName = route.providerName;
         err.model = route.model;
@@ -650,19 +838,45 @@ class AgentController {
         });
         err.attemptFailures = attemptFailures;
 
-        const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category);
+        const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category) || policy.recoverable;
+        if (attempt < maxAttempts && isRecoverable && sameProviderAlternative && !policy.excludeProvider) {
+          this._appendEvent(task, {
+            role: roleInstance.roleName,
+            eventType: 'provider_retry',
+            message: `${route.providerName} model "${route.model}" failed (${classification.category}). Switching to model "${sameProviderAlternative.id}".`
+          });
+          continue;
+        }
         if (attempt < maxAttempts && isRecoverable && this.fallbackManager) {
-          const chain = await this.fallbackManager.getPriorityChain();
-          const next = chain.find(item =>
-            item.id !== route.providerId &&
-            !excludedProviders.has(item.id) &&
-            !item.isCoolingDown
-          );
+          const nextCandidates = await failoverSvc.getCandidates(route.providerId, route.model, {
+            excludedProviders,
+            excludedModels,
+            skipDiscovery: true
+          });
+          const next = nextCandidates.find(c => c.providerId !== route.providerId) || nextCandidates[0] || null;
           if (next) {
+            if (next.providerId !== route.providerId && this.providerManager) {
+              await this.providerManager.setActiveProvider(next.providerId);
+              this._activeFailoverProvider = next.providerId;
+            }
+            if (!Array.isArray(task.executionSummary.providerFailovers)) {
+              task.executionSummary.providerFailovers = [];
+            }
+            task.executionSummary.providerFailovers.push({
+              fromProvider: route.providerId,
+              fromProviderName: route.providerName,
+              fromModel: route.model,
+              toProvider: next.providerId,
+              toProviderName: next.providerName,
+              toModel: next.model,
+              reason: classification.category,
+              role: roleInstance.roleName,
+              timestamp: new Date().toISOString()
+            });
             this._appendEvent(task, {
               role: roleInstance.roleName,
               eventType: 'provider_retry',
-              message: `${route.providerName} failed (${classification.category}). Switching to priority fallback ${next.name}.`
+              message: `${route.providerName} (${route.model}) failed (${classification.category}). Switching to ${next.providerName} (${next.model}).`
             });
             continue;
           }
@@ -672,6 +886,9 @@ class AgentController {
           this.quotaManager.notifyRateLimitAndPromptSwitch(route.providerId, classification).catch(() => {});
         }
 
+        if (err.code === 'RESPONSE_PARSE_ERROR' || err.code === 'EMPTY_PLAN_RESPONSE') {
+          err.classification = { category: err.code, message: err.message };
+        }
         throw err;
       }
     }
@@ -772,6 +989,7 @@ class AgentController {
    */
   async startTask(goal, options = {}) {
     if (!this._initialized) this.initialize();
+    this._activeFailoverProvider = null;
 
     const trimmedGoal = redactSecretsFromString((goal || '').trim());
     if (!trimmedGoal) {
@@ -903,7 +1121,7 @@ class AgentController {
     if (options.planOnly === true || !task.workspaceRoot) return true;
     if (options.usePlanner === true) return true;
     if (options.previousInvestigation) return false;
-    if (options.investigationOnly === true || task.investigationOnly === true) return false;
+    if (options.investigationOnly === true || task.investigationOnly === true) return true;
     const goal = String(task.originalGoal || task.goal || '');
     const isComplexArchitectureTask = /\b(?:build\s+(?:a|an)\s+|create\s+(?:a|an)\s+.*\b(?:app|project|system|module|feature|service|dashboard)\b|architect|redesign|migrate|multi[- ]?file|refactor\s+(?:the\s+)?(?:entire|whole))\b/i.test(goal);
     return isComplexArchitectureTask;
@@ -917,13 +1135,19 @@ class AgentController {
     const fileMatches = goal.match(/\b[\w./-]+\.(?:py|js|jsx|ts|tsx|json|html|css|md)\b/gi) || [];
     const targetFiles = [...new Set([...fileMatches, ...prevFiles])].slice(0, 6);
     const isReadOnly = Boolean(options.investigationOnly || task.investigationOnly);
+    const wantsModification = !isReadOnly && (
+      Boolean(options.previousInvestigation) ||
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|creat|write|remove|delete|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(goal)
+    );
     return {
       title: Planner.deriveTitle(goal),
       summary: isReadOnly
         ? `Inspect workspace files for: ${Planner.deriveTitle(goal)}`
-        : `Prepare minimal targeted fix for: ${Planner.deriveTitle(goal)}`,
+        : (wantsModification
+          ? `Prepare minimal targeted fix for: ${Planner.deriveTitle(goal)}`
+          : `Execute and verify task: ${Planner.deriveTitle(goal)}`),
       nextStage: AGENT_STATES.INVESTIGATING,
-      shouldModify: !isReadOnly,
+      shouldModify: wantsModification,
       shouldRunTests: false,
       runTestsFirst: false,
       suggestedCommand: null,
@@ -962,13 +1186,23 @@ class AgentController {
     this._ensureTaskDefaults(task);
     const workspaceRoot = options.workspaceRoot !== undefined ? options.workspaceRoot : task.workspaceRoot;
     const investigationOnly = options.investigationOnly === true || task.investigationOnly === true;
+    const contextManager = workspaceRoot ? this.getWorkspaceContextManager(workspaceRoot) : null;
+    const recoveryEngine = new RecoveryEngine(options.budget || {});
+    let workspaceSnapshot = null;
+    if (contextManager) {
+      try {
+        workspaceSnapshot = contextManager.refresh();
+      } catch (_) {}
+    }
 
     // ------------------------------------------------------------------
     // 1. PLANNER ROLE (Skipped for simple bug fixes & follow-ups)
     // ------------------------------------------------------------------
     if (!task.planningCompleted || !task.plan) {
+      this._emitProgress(task, 'Planning implementation...', AGENT_ROLES.PLANNER, AGENT_STATES.PLANNING);
       if (!this._shouldUsePlannerLlm(task, options)) {
         task.plan = this._buildDeterministicPlan(task, options);
+        task.executionGraph = ExecutionGraph.fromPlan(task.plan).toJSON();
         task.title = task.plan.title || task.title;
         task.planningCompleted = true;
         task.usage.strategy = 'fast_path';
@@ -981,13 +1215,13 @@ class AgentController {
         });
       } else {
         task.usage.strategy = 'planned';
-        const workspaceScan = workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null;
+        const workspaceScan = workspaceSnapshot || (workspaceRoot ? fileTools.scanWorkspace(workspaceRoot, { maxEntries: 50 }) : null);
         let planOutcome;
         try {
           planOutcome = await this._invokeRoleWithProvider(
             task,
             this.roleRegistry.get(AGENT_ROLES.PLANNER),
-            { goal: task.goal, workspaceScan },
+            { goal: task.goal, workspaceScan, workspaceContext: workspaceSnapshot },
             options
           );
         } catch (err) {
@@ -1000,6 +1234,7 @@ class AgentController {
 
         task.title = planOutcome.result.plan.title || task.title;
         task.plan = planOutcome.result.plan;
+        task.executionGraph = task.plan.executionGraph || ExecutionGraph.fromPlan(task.plan).toJSON();
         task.planningCompleted = true;
 
         this._appendEvent(task, {
@@ -1032,8 +1267,13 @@ class AgentController {
     // ------------------------------------------------------------------
     // 2. INVESTIGATOR ROLE (Bounded workspace reading, 0 extra LLM calls)
     // ------------------------------------------------------------------
-    this.transitionTaskState(task, AGENT_STATES.INVESTIGATING);
+    if (task.status !== AGENT_STATES.INVESTIGATING && isValidTransition(task.status, AGENT_STATES.INVESTIGATING)) {
+      this.transitionTaskState(task, AGENT_STATES.INVESTIGATING);
+    } else if (task.status !== AGENT_STATES.INVESTIGATING && task.status === AGENT_STATES.REVIEWING) {
+      this.transitionTaskState(task, AGENT_STATES.EDITING);
+    }
     task.activeRole = AGENT_ROLES.INVESTIGATOR;
+    this._emitProgress(task, 'Investigating workspace...', AGENT_ROLES.INVESTIGATOR, AGENT_STATES.INVESTIGATING);
     this._appendEvent(task, {
       stage: AGENT_STATES.INVESTIGATING,
       role: AGENT_ROLES.INVESTIGATOR,
@@ -1096,6 +1336,29 @@ class AgentController {
     }
 
     if (investigation) {
+      if (contextManager && !investigationOnly) {
+        try {
+          const ctx = contextManager.buildTaskContext({
+            query: task.goal,
+            targetFiles: (task.plan && task.plan.targetFiles) || [],
+            maxFiles: 6,
+            maxChars: 8000
+          });
+          investigation.architectureSummary = ctx.architecture && ctx.architecture.summaryText ? ctx.architecture.summaryText : '';
+          const seenPaths = new Set((investigation.inspectedFiles || []).map(f => f.filePath));
+          for (const extra of ctx.selectedFiles || []) {
+            if (!seenPaths.has(extra.filePath) && (investigation.inspectedFiles || []).length < 8) {
+              investigation.inspectedFiles = investigation.inspectedFiles || [];
+              investigation.inspectedFiles.push({
+                filePath: extra.filePath,
+                content: extra.content,
+                truncated: false
+              });
+              seenPaths.add(extra.filePath);
+            }
+          }
+        } catch (_) {}
+      }
       task.investigationSummary = investigation.summary || task.investigationSummary || '';
       task.investigationContext = {
         summary: task.investigationSummary,
@@ -1163,18 +1426,37 @@ class AgentController {
     const runApprovalGatedCommand = async (cmd) => {
       if (!cmd) return null;
       const approvalId = `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const check = this.permissionManager.requiresCommandApproval(task.id, cmd, approvalId);
+      const permissionMode = options.terminalPermissionMode || this.getTerminalPermissionMode();
+      const check = this.permissionManager.requiresCommandApproval(task.id, cmd, approvalId, {
+        workspaceRoot,
+        permissionMode
+      });
+
+      if (check.blocked) {
+        return {
+          executed: false,
+          blocked: true,
+          passed: false,
+          command: cmd,
+          reason: check.reason,
+          summaryText: check.reason
+        };
+      }
 
       if (check.required) {
+        task.loopState = LOOP_STATES.WAITING_FOR_PERMISSION;
         const { decision } = await this._requestApproval(task, {
           approvalId,
           taskId: task.id,
           kind: 'terminal',
           title: 'Laven wants to run this command:',
           command: cmd,
-          isDestructive: check.info.isDestructive,
-          isSensitive: check.info.isSensitive,
-          warnings: check.info.warnings
+          workingDirectory: (check.info && check.info.workingDirectory) || workspaceRoot || process.cwd(),
+          riskLevel: (check.info && check.info.severity) || 'low',
+          category: (check.info && check.info.category) || 'unknown',
+          isDestructive: Boolean(check.info && check.info.isDestructive),
+          isSensitive: Boolean(check.info && check.info.isSensitive),
+          warnings: (check.info && check.info.warnings) || []
         });
 
         if (decision === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
@@ -1195,36 +1477,100 @@ class AgentController {
       }
 
       // Assert permission token & execute command
-      this.permissionManager.assertCommandApproval(task.id, approvalId, cmd);
-      this.transitionTaskState(task, AGENT_STATES.EXECUTING);
+      this.permissionManager.assertCommandApproval(task.id, approvalId, cmd, {
+        autoAllowed: Boolean(check.autoAllowed),
+        workspaceRoot,
+        permissionMode
+      });
+      if (task.status !== AGENT_STATES.EXECUTING) {
+        this.transitionTaskState(task, AGENT_STATES.EXECUTING);
+      }
       task.activeRole = AGENT_ROLES.TESTER;
+      task.loopState = LOOP_STATES.EXECUTING;
       this._appendEvent(task, {
         stage: AGENT_STATES.EXECUTING,
         role: AGENT_ROLES.TESTER,
         eventType: 'executing',
         message: `Executing command: ${cmd}`
       });
+      this._emit('terminalRunning', { taskId: task.id, command: cmd });
       await this._saveAndBroadcast(task);
 
       this._abortController = new AbortController();
-      const execOutcome = await this.toolRegistry.executeTool(
-        'runCommand',
-        { workspaceRoot, command: cmd, spawnFn: this._spawnFn },
-        { approvalGranted: true, signal: this._abortController.signal }
-      );
-
-      this.transitionTaskState(task, AGENT_STATES.TESTING);
-      await this._saveAndBroadcast(task);
+      let execOutcome;
+      try {
+        execOutcome = await this.toolRegistry.executeTool(
+          'runCommand',
+          {
+            workspaceRoot,
+            workingDirectory: (check.info && check.info.workingDirectory) || workspaceRoot,
+            command: cmd,
+            timeoutMs: options.commandTimeoutMs,
+            serverStartupWaitMs: options.serverStartupWaitMs,
+            isServer: Boolean(check.info && check.info.isLongRunning),
+            taskId: task.id,
+            permissionMode,
+            spawnFn: this._spawnFn
+          },
+          {
+            approvalGranted: true,
+            signal: this._abortController.signal,
+            taskId: task.id,
+            permissionMode
+          }
+        );
+      } catch (cmdErr) {
+        if (cmdErr.code === 'SECURITY_POLICY_BLOCKED') {
+          return {
+            executed: false,
+            blocked: true,
+            passed: false,
+            command: cmd,
+            reason: cmdErr.message,
+            summaryText: cmdErr.message
+          };
+        }
+        throw cmdErr;
+      }
 
       if (execOutcome.cancelled || this._abortReason === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
         return { interrupted: true, cancelled: true };
       }
 
+      if (task.status !== AGENT_STATES.TESTING) {
+        this.transitionTaskState(task, AGENT_STATES.TESTING);
+      }
+      await this._saveAndBroadcast(task);
+
       const parsedSummary = testRunner.parseTestSummary(cmd, execOutcome);
+      parsedSummary.stdout = execOutcome.stdout || '';
+      parsedSummary.stderr = execOutcome.stderr || '';
+      parsedSummary.timedOut = Boolean(execOutcome.timedOut);
+      parsedSummary.durationMs = execOutcome.durationMs || 0;
+      parsedSummary.runningInBackground = Boolean(execOutcome.runningInBackground);
+      parsedSummary.processId = execOutcome.processId || null;
+
+      recoveryEngine.recordCommandExecution();
+      CheckpointManager.recordCommand(task, {
+        command: cmd,
+        exitCode: execOutcome.exitCode,
+        timedOut: execOutcome.timedOut,
+        runningInBackground: execOutcome.runningInBackground,
+        output: execOutcome.output || ''
+      });
+      if (execOutcome.exitCode !== 0 && !execOutcome.runningInBackground) {
+        task.lastErrorRecord = ErrorClassifier.classify(execOutcome, { workspaceRoot });
+        this._emitProgress(task, 'Analyzing error...', AGENT_ROLES.TESTER, AGENT_STATES.TESTING);
+      }
+
       task.executionSummary.commandsExecuted.push({
         command: cmd,
-        exitCode: execOutcome.exitCode
+        exitCode: execOutcome.exitCode,
+        durationMs: execOutcome.durationMs || 0,
+        runningInBackground: Boolean(execOutcome.runningInBackground),
+        outputTail: String(execOutcome.output || '').slice(-800)
       });
+      task.executionSummary.runningProcesses = terminalTools.getTaskProcesses(task.id);
       return parsedSummary;
     };
 
@@ -1243,14 +1589,34 @@ class AgentController {
       }
     }
 
+    const goalText = String(task.originalGoal || task.goal || '');
+    const explicitCommandGoal = Boolean(
+      options.explicitCommand ||
+      (Array.isArray(options.explicitCommands) && options.explicitCommands.length > 0) ||
+      /\b(?:run|execute|install|build|compile|start|serve|dev|test|tests|pytest|npm\s+|pnpm\s+|yarn\s+|pip\s+|python3?\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.js"|'[^']+\.js'|[\w./-]+\.js)|startup\s+errors?|build\s+failure)\b/i.test(goalText)
+    );
+    let plannedLoopCommands = (terminalEnabled && explicitCommandGoal && !investigationOnly)
+      ? planExecutionCommands(goalText, investigation, workspaceRoot, {
+        explicitCommand: options.explicitCommand,
+        explicitCommands: options.explicitCommands,
+        suggestedCommand
+      })
+      : [];
+
     // ------------------------------------------------------------------
     // 4. DEVELOPER ROLE + FILE MODIFICATION APPROVAL GATE
     // ------------------------------------------------------------------
-    const explicitFixGoal = /\b(fix|repair|modify|edit|patch|implement|update|correct)\b/i.test(task.originalGoal || task.goal || '');
+    const explicitFixGoal = Boolean(
+      (options.previousInvestigation && !investigationOnly) ||
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix|write(?:\s+file)?|create|creat|add)\b/i.test(task.originalGoal || task.goal || '')
+    );
+    const wantsCreateOrWriteFirst = /\b(?:write(?:\s+file)?|create)\b/i.test(goalText) && plannedLoopCommands.length > 0;
     const needsDeveloperPass = Boolean(
-      task.plan.shouldModify ||
-      explicitFixGoal ||
-      (testResult && testResult.executed && !testResult.passed)
+      (plannedLoopCommands.length === 0 || wantsCreateOrWriteFirst) && (
+        task.plan.shouldModify ||
+        explicitFixGoal ||
+        (testResult && testResult.executed && !testResult.passed)
+      )
     );
 
     const runDeveloperAndApproveEdits = async () => {
@@ -1292,7 +1658,9 @@ class AgentController {
           plan: task.plan,
           workspaceRoot,
           investigation: developerInvestigation,
-          lastFailureOutput
+          createdFiles: task.executionSummary.filesCreated || [],
+          lastFailureOutput,
+          editsRequired: explicitFixGoal
         },
         options
       );
@@ -1413,7 +1781,44 @@ class AgentController {
       }
       appliedVerification = true;
 
-      return { interrupted: false, applied: true, rejected: false };
+      // Refresh cached investigation file contents & WorkspaceContextManager so subsequent loop iterations see the updated disk files
+      if (contextManager) {
+        for (const patchedFile of patchSet.files) {
+          contextManager.invalidateFile(patchedFile.filePath);
+        }
+        try {
+          const verifier = new VerificationEngine({ workspaceRoot, contextManager });
+          const syntaxResults = verifier.verifySyntax(
+            patchSet.files.filter(f => f.action !== 'delete').map(f => f.filePath)
+          );
+          task.executionSummary.validationChecks = [
+            ...(task.executionSummary.validationChecks || []),
+            ...syntaxResults.map(r => ({
+              filePath: r.target,
+              checked: r.executed,
+              valid: r.passed,
+              validator: r.validator || 'deterministic',
+              limitation: r.passed ? null : r.summary
+            }))
+          ];
+        } catch (_) {}
+      }
+      if (investigation && Array.isArray(investigation.inspectedFiles)) {
+        for (const patchedFile of patchSet.files) {
+          if (patchedFile.action === 'delete') {
+            investigation.inspectedFiles = investigation.inspectedFiles.filter(f => f.filePath !== patchedFile.filePath);
+            continue;
+          }
+          try {
+            const refreshed = fileTools.readWorkspaceFile(workspaceRoot, patchedFile.filePath, { maxBytes: 8000 });
+            const idx = investigation.inspectedFiles.findIndex(f => f.filePath === patchedFile.filePath);
+            if (idx >= 0) investigation.inspectedFiles[idx] = refreshed;
+            else investigation.inspectedFiles.push(refreshed);
+          } catch (_) {}
+        }
+      }
+
+      return { interrupted: false, applied: true, rejected: false, hasMoreChanges: Boolean(devData.hasMoreChanges) };
     };
 
     if (needsDeveloperPass && (!testResult || !testResult.passed || task.plan.shouldModify || explicitFixGoal)) {
@@ -1438,6 +1843,228 @@ class AgentController {
         this.permissionManager.clearTask(task.id);
         return await this._saveAndBroadcast(task);
       }
+
+      if (devStatus && devStatus.applied) {
+        // Multi-round autonomous scaffold continuation when LLM sets hasMoreChanges or planned targetFiles remain missing
+        const plannedTargets = Array.isArray(task.plan && task.plan.targetFiles) ? task.plan.targetFiles : [];
+        let scaffoldRound = 1;
+        let wantMore = Boolean(devStatus.hasMoreChanges) || plannedTargets.some(rel => {
+          try { return rel && !fs.existsSync(path.resolve(workspaceRoot, rel)); } catch (_) { return false; }
+        });
+        while (wantMore && scaffoldRound < 4 && !editsRejected) {
+          scaffoldRound++;
+          if (investigation) {
+            const refreshedScan = fileTools.scanWorkspace(workspaceRoot, { maxEntries: 300 });
+            investigation.files = refreshedScan.files || investigation.files || [];
+          }
+          let nextStatus;
+          try {
+            nextStatus = await runDeveloperAndApproveEdits();
+          } catch (devErr) {
+            return await this._failTask(task, devErr);
+          }
+          if (nextStatus.interrupted) {
+            return await this._saveAndBroadcast(task);
+          }
+          if (editsRejected) {
+            this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+            task.activeRole = null;
+            task.executionCompleted = false;
+            task.verificationSatisfied = false;
+            task.finalMessage = ReportGenerator.formatChatResponse(task);
+            this.permissionManager.clearTask(task.id);
+            return await this._saveAndBroadcast(task);
+          }
+          if (!nextStatus.applied) break;
+          wantMore = Boolean(nextStatus.hasMoreChanges) || plannedTargets.some(rel => {
+            try { return rel && !fs.existsSync(path.resolve(workspaceRoot, rel)); } catch (_) { return false; }
+          });
+        }
+      }
+
+      if (devStatus && devStatus.applied && terminalEnabled && explicitCommandGoal && !investigationOnly) {
+        plannedLoopCommands = planExecutionCommands(goalText, investigation, workspaceRoot, {
+          explicitCommand: options.explicitCommand,
+          explicitCommands: options.explicitCommands,
+          suggestedCommand
+        });
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 4B. STAGE 04 AUTONOMOUS EXECUTION LOOP (for command/build/test/run tasks)
+    // ------------------------------------------------------------------
+    if (plannedLoopCommands.length > 0) {
+      const plannedCmds = plannedLoopCommands;
+      if (plannedCmds.length > 0) {
+        let loopResult;
+        try {
+          loopResult = await runExecutionLoop({
+            task,
+            workspaceRoot,
+            commands: plannedCmds,
+            maxIterations: options.maxIterations || 8,
+            taskTimeoutMs: options.taskTimeoutMs || 600000,
+            maxIdenticalErrorRetries: options.maxIdenticalErrorRetries || 2,
+            onStateChange: async (loopState, details) => {
+              this._appendEvent(task, {
+                role: task.activeRole || AGENT_ROLES.TESTER,
+                eventType: 'loop_state',
+                message: `Loop state: ${loopState}`,
+                details: details || null
+              });
+            },
+            executeApprovedCommand: runApprovalGatedCommand,
+            investigateAndFix: async ({ analysis, extraInspected }) => {
+              if (Array.isArray(extraInspected) && extraInspected.length > 0) {
+                const seen = new Set((investigation.inspectedFiles || []).map(f => f.filePath));
+                for (const ef of extraInspected) {
+                  if (ef && !seen.has(ef.filePath)) {
+                    investigation.inspectedFiles.push(ef);
+                    seen.add(ef.filePath);
+                  }
+                }
+              }
+              lastFailureOutput = analysis ? analysis.boundedOutput : lastFailureOutput;
+              return await runDeveloperAndApproveEdits();
+            },
+            isCancelled: () => (
+              this._abortReason === 'cancel' ||
+              this._abortReason === 'pause' ||
+              task.status === AGENT_STATES.CANCELLED ||
+              task.status === AGENT_STATES.PAUSED
+            )
+          });
+        } catch (loopErr) {
+          return await this._failTask(task, loopErr);
+        }
+
+        if (loopResult.outcome === 'cancelled') {
+          if (task.status !== AGENT_STATES.CANCELLED && task.status !== AGENT_STATES.PAUSED && isValidTransition(task.status, AGENT_STATES.CANCELLED)) {
+            this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+          }
+          if (loopResult.reason) {
+            task.executionSummary.limitations.push(loopResult.reason);
+          }
+          task.activeRole = null;
+          task.executionCompleted = false;
+          task.verificationSatisfied = false;
+          task.finalMessage = ReportGenerator.formatChatResponse(task);
+          this.permissionManager.clearTask(task.id);
+          return await this._saveAndBroadcast(task);
+        }
+
+        if (loopResult.outcome === 'blocked') {
+          if (task.status !== AGENT_STATES.BLOCKED && isValidTransition(task.status, AGENT_STATES.BLOCKED)) {
+            this.transitionTaskState(task, AGENT_STATES.BLOCKED);
+          } else {
+            task.status = AGENT_STATES.BLOCKED;
+          }
+          task.activeRole = null;
+          task.error = loopResult.reason || 'Execution stopped by loop safety policy.';
+          task.executionCompleted = false;
+          task.verificationSatisfied = false;
+          task.executionSummary.limitations.push(task.error);
+          task.finalMessage = ReportGenerator.formatChatResponse(task);
+          this.permissionManager.clearTask(task.id);
+          return await this._saveAndBroadcast(task);
+        }
+
+        if (loopResult.outcome === 'failed') {
+          return await this._failTask(task, new Error(loopResult.reason || 'Autonomous execution loop failed.'));
+        }
+
+        // Loop completed all commands cleanly -> if the user also asked to fix/propose a fix
+        // (e.g., logical bug where exitCode === 0 but output is wrong) and no file was modified yet,
+        // invoke Stage 03 Developer with the observed command output, then re-verify if applied.
+        testResult = loopResult.lastExecResult || {
+          executed: true,
+          passed: true,
+          exitCode: 0,
+          command: plannedCmds[plannedCmds.length - 1],
+          summaryText: 'Command execution succeeded.',
+          output: ''
+        };
+        task.executionSummary.testResult = testResult;
+
+        if (
+          explicitFixGoal &&
+          task.executionSummary.filesModified.length === 0 &&
+          task.executionSummary.filesCreated.length === 0 &&
+          !editsRejected
+        ) {
+          lastFailureOutput = testResult.output
+            ? `Observed output from running \`${testResult.command}\` (exit code ${testResult.exitCode}):\n${testResult.output}`
+            : lastFailureOutput;
+          let postRunDevStatus;
+          try {
+            postRunDevStatus = await runDeveloperAndApproveEdits();
+          } catch (devErr) {
+            return await this._failTask(task, devErr);
+          }
+          if (postRunDevStatus.interrupted) {
+            return await this._saveAndBroadcast(task);
+          }
+          if (editsRejected) {
+            this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+            task.activeRole = null;
+            task.executionCompleted = false;
+            task.verificationSatisfied = false;
+            task.finalMessage = ReportGenerator.formatChatResponse(task);
+            this.permissionManager.clearTask(task.id);
+            return await this._saveAndBroadcast(task);
+          }
+          if (postRunDevStatus.applied && plannedCmds.length > 0) {
+            const reverify = await runApprovalGatedCommand(plannedCmds[plannedCmds.length - 1]);
+            if (reverify && reverify.interrupted) {
+              return await this._saveAndBroadcast(task);
+            }
+            if (reverify) {
+              testResult = reverify;
+              task.executionSummary.testResult = reverify;
+            }
+          }
+        }
+
+        task.loopState = LOOP_STATES.COMPLETED;
+
+        if (task.status !== AGENT_STATES.REVIEWING) {
+          this.transitionTaskState(task, AGENT_STATES.REVIEWING);
+        }
+        task.activeRole = AGENT_ROLES.REVIEWER;
+        await this._saveAndBroadcast(task);
+
+        const reviewOutcome = await this.roleRegistry.get(AGENT_ROLES.REVIEWER).execute({
+          goal: task.goal,
+          originalGoal: task.originalGoal || task.goal,
+          plan: task.plan,
+          filesModified: task.executionSummary.filesModified,
+          filesCreated: task.executionSummary.filesCreated,
+          filesDeleted: task.executionSummary.filesDeleted,
+          testResult: task.executionSummary.testResult,
+          editsRejected,
+          findings: devFindings,
+          terminalEnabled,
+          appliedVerification
+        });
+
+        task.executionCompleted = Boolean(reviewOutcome.executionCompleted);
+        task.verificationSatisfied = Boolean(reviewOutcome.verificationSatisfied);
+        task.executionSummary.limitations = reviewOutcome.limitations || [];
+        if (!task.executionSummary.summary) {
+          task.executionSummary.summary = task.plan ? task.plan.summary : 'Execution completed.';
+        }
+        if (task.executionCompleted && task.verificationSatisfied) {
+          this.transitionTaskState(task, AGENT_STATES.COMPLETED);
+        } else {
+          task.error = task.executionSummary.limitations[0] || 'Verification requirements were not satisfied.';
+          this.transitionTaskState(task, AGENT_STATES.FAILED);
+        }
+        task.activeRole = null;
+        task.finalMessage = ReportGenerator.formatChatResponse(task);
+        this.permissionManager.clearTask(task.id);
+        return await this._saveAndBroadcast(task);
+      }
     }
 
     // ------------------------------------------------------------------
@@ -1455,7 +2082,7 @@ class AgentController {
     const shouldRunVerification = Boolean(
       terminalEnabled &&
       testerCheck.recommendedCommand &&
-      (task.plan.shouldRunTests || hasAppliedEdits || /\b(test|run|diagnose|verify)\b/i.test(task.goal)) &&
+      (explicitCommandGoal || options.runTestsAfterEdit === true) &&
       (!testResult || hasAppliedEdits)
     );
 
@@ -1722,10 +2349,15 @@ class AgentController {
 
     await this._saveAndBroadcast(task);
 
-    if (targetState === AGENT_STATES.PLANNING && !task.plan) {
+    if ((targetState === AGENT_STATES.PLANNING && !task.plan) || (!task.executionCompleted && CheckpointManager.canResume(task) && targetState !== AGENT_STATES.WAITING_FOR_APPROVAL)) {
+      if (task.executionGraph) {
+        try {
+          task.executionGraph = ExecutionGraph.fromJSON(task.executionGraph).normalizeForResume().toJSON();
+        } catch (_) {}
+      }
       this._isExecuting = true;
       try {
-        return await this._executePipeline(task, options);
+        return await this._executePipeline(task, { ...options, isResume: true });
       } finally {
         this._isExecuting = false;
         this._abortController = null;
@@ -1751,6 +2383,11 @@ class AgentController {
         this._abortController.abort();
       } catch (_) {}
     }
+
+    try {
+      terminalTools.stopTaskProcesses(task.id);
+    } catch (_) {}
+    task.loopState = LOOP_STATES.CANCELLED;
 
     if (this._pendingApprovalWait) {
       const resolver = this._pendingApprovalWait.resolve;

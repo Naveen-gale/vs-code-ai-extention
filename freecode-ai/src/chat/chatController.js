@@ -10,6 +10,9 @@ const { ProviderFactory } = require('../providers/providerFactory');
 const { PromptBuilder } = require('./promptBuilder');
 const { MessageManager } = require('./messageManager');
 const { ChatHistoryManager } = require('./chatHistoryManager');
+const { FallbackManager } = require('../router/fallbackManager');
+const { getDefaultModels } = require('../config/modelRegistry');
+const { UniversalFailoverService } = require('../providers/universalFailoverService');
 
 class ChatController {
   /**
@@ -185,6 +188,34 @@ class ChatController {
     };
   }
 
+  async _sendWithFailover(preparedMessages, options = {}) {
+    if (!this.providerManager) return null;
+    const service = new UniversalFailoverService({
+      providerManager: this.providerManager,
+      secretManager: this.secretManager,
+      usageTracker: this.usageTracker
+    });
+    try {
+      const result = await service.execute(preparedMessages, {
+        initialProvider: options.initialProvider || this.activeProvider,
+        initialModel: options.initialModel || this.activeModel,
+        systemPrompt: options.systemPrompt,
+        taskType: options.taskType || 'chat',
+        maxAttempts: options.maxAttempts || 10,
+        excludedProviders: options.excludedProviders,
+        excludedModels: options.excludedModels,
+        persistSwitch: true,
+        signal: options.signal
+      });
+      await this.setProvider(result.providerId);
+      await this.setModel(result.model);
+      return result;
+    } catch (error) {
+      error.failoverAttempts = error.failures || [];
+      throw error;
+    }
+  }
+
   /**
    * Process and send a user message.
    * Uses the currently active provider and its saved API key/endpoint.
@@ -201,13 +232,45 @@ class ChatController {
       throw new Error('No AI provider configured. Please click "+ Add / Set Up Provider" in the Providers tab to configure one.');
     }
 
-    // 1. Check Cooldown
+    // 1. Check Cooldown — automatically fail over if another healthy provider is available
     if (this.usageTracker) {
       const cooldownInfo = this.usageTracker.getCooldownInfo(this.activeProvider);
       if (cooldownInfo && cooldownInfo.active) {
-        throw new Error(
-          `Provider "${this.activeProvider}" is temporarily cooling down (${cooldownInfo.remainingSeconds}s remaining) due to: ${cooldownInfo.reason}.`
-        );
+        const failoverService = this.providerManager
+          ? new UniversalFailoverService({ providerManager: this.providerManager, secretManager: this.secretManager, usageTracker: this.usageTracker })
+          : null;
+        const altCandidates = failoverService
+          ? await failoverService.getCandidates(this.activeProvider, this.activeModel, { excludedProviders: [this.activeProvider], skipDiscovery: true })
+          : [];
+        if (altCandidates.length === 0) {
+          throw new Error(
+            `Provider "${this.activeProvider}" is temporarily cooling down (${cooldownInfo.remainingSeconds}s remaining) due to: ${cooldownInfo.reason}.`
+          );
+        }
+        const userMsgCooldown = this.messageManager.addMessage({
+          role: 'user',
+          content: trimmed,
+          provider: this.activeProvider,
+          model: this.activeModel
+        });
+        const preparedCooldown = PromptBuilder.prepareMessages(this.messageManager.getMessages());
+        const fallback = await this._sendWithFailover(preparedCooldown, {
+          initialProvider: altCandidates[0].providerId,
+          initialModel: altCandidates[0].model,
+          systemPrompt: PromptBuilder.getSystemPrompt(),
+          excludedProviders: [this.activeProvider]
+        });
+        const assistantMsgCooldown = this.messageManager.addMessage({
+          role: 'assistant',
+          content: fallback.response.text,
+          provider: fallback.providerId,
+          model: fallback.model,
+          usage: fallback.response.usage
+        });
+        if (this.historyManager) {
+          await this.historyManager.saveCurrentSession(this.messageManager.getMessages(), fallback.providerId, fallback.model);
+        }
+        return { userMessage: userMsgCooldown, assistantMessage: assistantMsgCooldown };
       }
     }
 
@@ -337,6 +400,49 @@ class ChatController {
         this.providerManager.setConnectionState(this.activeProvider, 'error');
       }
 
+      let fallback = null;
+      let failoverError = null;
+      const failoverExcluded = new Set([`${this.activeProvider}:${effectiveModel}`, effectiveModel]);
+      const excludeProviderOnFailure = [
+        'INVALID_API_KEY',
+        'PERMISSION_DENIED',
+        'RATE_LIMIT',
+        'QUOTA_EXHAUSTED',
+        'TIMEOUT',
+        'NETWORK_ERROR',
+        'SERVER_ERROR',
+        'PROVIDER_UNAVAILABLE'
+      ].includes(classification.category);
+      try {
+        fallback = await this._sendWithFailover(preparedMessages, {
+          initialProvider: this.activeProvider,
+          initialModel: effectiveModel,
+          systemPrompt,
+          tokensSaved,
+          excludedModels: Array.from(failoverExcluded),
+          excludedProviders: excludeProviderOnFailure ? [this.activeProvider] : []
+        });
+      } catch (fallbackErr) {
+        failoverError = fallbackErr;
+      }
+      if (fallback) {
+        const assistantMsg = this.messageManager.addMessage({
+          role: 'assistant',
+          content: fallback.response.text,
+          provider: fallback.providerId,
+          model: fallback.model,
+          usage: fallback.response.usage
+        });
+        if (this.historyManager) {
+          await this.historyManager.saveCurrentSession(
+            this.messageManager.getMessages(),
+            fallback.providerId,
+            fallback.model
+          );
+        }
+        return { userMessage: userMsg, assistantMessage: assistantMsg };
+      }
+
       let friendlyError = err.message;
       if (classification.category === 'INVALID_API_KEY') {
         friendlyError = `Invalid API key for ${meta.name}. Please check or re-enter your API key in Provider Management.`;
@@ -344,6 +450,14 @@ class ChatController {
         friendlyError = `Rate limit reached for ${meta.name}. Provider will cool down for ${classification.retryAfterSeconds || 60} seconds.`;
       } else if (classification.category === 'QUOTA_EXHAUSTED') {
         friendlyError = `Account quota exhausted for ${meta.name}. Please check your plan or billing on the provider's portal.`;
+      }
+      if (err.message && /empty|malformed|invalid response|stream interrupted/i.test(err.message)) {
+        friendlyError = err.message;
+      } else if (failoverError && Array.isArray(failoverError.failures) && failoverError.failures.length > 1) {
+        const reasons = failoverError.failures
+          .map(item => `${item.providerName || item.providerId}:${item.model} (${item.category})`)
+          .join('; ');
+        friendlyError = `All eligible AI providers failed. ${reasons}`;
       }
 
       const errorMsg = this.messageManager.addMessage({
@@ -408,13 +522,19 @@ class ChatController {
       });
     }
 
+    let streamedTextDelivered = false;
+    const guardedChunkHandler = (chunk, fullText) => {
+      if (chunk && String(chunk).trim()) streamedTextDelivered = true;
+      if (typeof onChunk === 'function') onChunk(chunk, fullText);
+    };
+
     try {
       const response = await providerInstance.completeStream(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
         maxTokens: 2048,
         signal: options.signal
-      }, onChunk);
+      }, guardedChunkHandler);
       if (!response || typeof response.text !== 'string') {
         throw new Error(`Provider "${this.activeProvider}" returned an empty streaming response.`);
       }
@@ -438,6 +558,35 @@ class ChatController {
       }
       return { userMessage: userMsg, assistantMessage: assistantMsg };
     } catch (err) {
+      if (!streamedTextDelivered) {
+        let fallback = null;
+        try {
+          fallback = await this._sendWithFailover(preparedMessages, {
+            initialProvider: this.activeProvider,
+            initialModel: effectiveModel,
+            systemPrompt,
+            excludedModels: [effectiveModel]
+          });
+        } catch (_) {}
+        if (fallback) {
+          const assistantMsg = this.messageManager.addMessage({
+            role: 'assistant',
+            content: fallback.response.text,
+            provider: fallback.providerId,
+            model: fallback.model,
+            usage: fallback.response.usage
+          });
+          if (typeof onChunk === 'function') onChunk(fallback.response.text, fallback.response.text);
+          if (this.historyManager) {
+            await this.historyManager.saveCurrentSession(
+              this.messageManager.getMessages(),
+              fallback.providerId,
+              fallback.model
+            );
+          }
+          return { userMessage: userMsg, assistantMessage: assistantMsg };
+        }
+      }
       let classification = { category: 'UNKNOWN', retryAfterSeconds: 0 };
       if (this.usageTracker) {
         classification = await this.usageTracker.recordFailure(this.activeProvider, this.activeModel, err);

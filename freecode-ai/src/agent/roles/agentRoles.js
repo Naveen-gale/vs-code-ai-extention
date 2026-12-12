@@ -7,6 +7,7 @@
  * All workspace edits and terminal executions pass strictly through approval gates.
  */
 
+const fs = require('fs');
 const path = require('path');
 const { AGENT_STATES } = require('../agentStates');
 const { PromptBuilder } = require('../../chat/promptBuilder');
@@ -47,6 +48,7 @@ Strict rules:
 - Preserve all existing function signatures, public APIs, imports, comments, formatting, and unrelated code.
 - Do not invent functions, classes, imports, variables, or dependencies that do not exist.
 - If no file changes are needed, return "changes": [] and populate "findings".
+- When creating a large multi-file project that cannot fit cleanly in one response, create the first cohesive batch of files and set "hasMoreChanges": true so Laven continues with the remaining files before building.
 
 Schema:
 {
@@ -54,6 +56,7 @@ Schema:
   "findings": ["Optional review/bug findings"],
   "assumptions": ["Optional assumptions or uncertainties"],
   "suggestedCommand": "Optional verification command such as npm test or null",
+  "hasMoreChanges": false,
   "changes": [
     {
       "filePath": "relative/path/to/file.js",
@@ -192,6 +195,7 @@ class PlannerRole extends BaseAgentRole {
     return await planner.generatePlan({
       goal: taskContext.goal,
       workspaceScan: taskContext.workspaceScan || null,
+      workspaceContext: taskContext.workspaceContext || null,
       providerInstance: deps.providerInstance,
       model: deps.model,
       signal: deps.signal,
@@ -310,9 +314,9 @@ class InvestigatorRole extends BaseAgentRole {
 
     const inspectedFiles = [];
     let totalContextChars = 0;
-    const maxContextChars = 12000;
+    const maxContextChars = 6000;
 
-    for (const rel of targetCandidates.slice(0, 5)) {
+    for (const rel of targetCandidates.slice(0, 3)) {
       if (totalContextChars >= maxContextChars) break;
       if (deps.signal && deps.signal.aborted) {
         const err = new Error('Workspace investigation was cancelled.');
@@ -322,7 +326,7 @@ class InvestigatorRole extends BaseAgentRole {
       }
       try {
         const readRes = fileTools.readWorkspaceFile(workspaceRoot, rel, {
-          maxBytes: Math.min(3500, maxContextChars - totalContextChars),
+          maxBytes: Math.min(2500, maxContextChars - totalContextChars),
           signal: deps.signal
         });
         inspectedFiles.push(readRes);
@@ -354,12 +358,10 @@ class InvestigatorRole extends BaseAgentRole {
     )).join('\n\n');
     const prompt = [
       `User request:\n${redactWorkspaceContent(taskContext.goal || '')}`,
-      `Workspace files (${allFiles.length} listed; showing at most 60):\n${allFiles.slice(0, 60).join('\n') || '(empty workspace)'}`,
-      `Folders (${(scan.directories || []).length} listed; showing at most 40):\n${(scan.directories || []).slice(0, 40).join('\n') || '(no subfolders)'}`,
-      `Package metadata:\n${scan.packageJson ? JSON.stringify(scan.packageJson, null, 2) : 'No package.json metadata detected.'}`,
-      `Search evidence:\n${searchHits.slice(0, 30).map((hit) => `${hit.filePath}:${hit.line}: ${hit.preview}`).join('\n') || 'No matching lines found.'}`,
-      `Inspected file contents:\n${fileContext || 'No eligible source files could be read.'}`,
-      `Test discovery:\n${testDiscovery.hasTests ? `${testDiscovery.source || 'Detected'}: ${testDiscovery.command || 'test files found'}` : 'No test command or test files detected.'}`
+      `Files (${allFiles.length}):\n${allFiles.slice(0, 30).join('\n') || '(empty)'}`,
+      `Search hits:\n${searchHits.slice(0, 10).map((hit) => `${hit.filePath}:${hit.line}: ${hit.preview}`).join('\n') || 'None'}`,
+      `Contents:\n${fileContext || 'None'}`,
+      `Tests: ${testDiscovery.hasTests ? (testDiscovery.command || 'found') : 'none'}`
     ].join('\n\n');
 
     const response = await deps.providerInstance.complete(
@@ -367,7 +369,7 @@ class InvestigatorRole extends BaseAgentRole {
       {
         systemPrompt: INVESTIGATOR_SYSTEM_PROMPT,
         model: deps.model || deps.providerInstance.model,
-        maxTokens: 800,
+        maxTokens: 450,
         temperature: 0.1,
         signal: deps.signal,
         taskType: 'agent'
@@ -424,20 +426,30 @@ class DeveloperRole extends BaseAgentRole {
         .map(f => String(f || '').replace(/\\/g, '/'))
     );
 
+    const isScaffoldOrCreate = /\b(?:create|creat|scaffold|frontend|react|vite|dashboard|full\s+setup|complete)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
+    const createdFilesSet = new Set(
+      (Array.isArray(taskContext.createdFiles) ? taskContext.createdFiles : [])
+        .map(f => String(f || '').replace(/\\/g, '/'))
+    );
     const inspectedFiles = Array.isArray(investigation.inspectedFiles) ? investigation.inspectedFiles : [];
     const prioritizedFiles = [...inspectedFiles].sort((a, b) => {
       const aNorm = String(a.filePath || '').replace(/\\/g, '/');
       const bNorm = String(b.filePath || '').replace(/\\/g, '/');
-      const aScore = (goalText.includes(path.basename(aNorm).toLowerCase()) ? 100 : 0) + (planTargets.has(aNorm) ? 50 : 0);
-      const bScore = (goalText.includes(path.basename(bNorm).toLowerCase()) ? 100 : 0) + (planTargets.has(bNorm) ? 50 : 0);
+      const aScore = (goalText.includes(path.basename(aNorm).toLowerCase()) ? 100 : 0) +
+        (planTargets.has(aNorm) ? 50 : 0) +
+        (createdFilesSet.has(aNorm) ? 40 : 0);
+      const bScore = (goalText.includes(path.basename(bNorm).toLowerCase()) ? 100 : 0) +
+        (planTargets.has(bNorm) ? 50 : 0) +
+        (createdFilesSet.has(bNorm) ? 40 : 0);
       return bScore - aScore;
     });
 
-    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : 20000;
+    const maxContextChars = Number.isFinite(taskContext.maxContextChars) ? taskContext.maxContextChars : (isScaffoldOrCreate ? 14000 : 8000);
+    const maxInspectedCount = isScaffoldOrCreate ? 8 : 3;
     const inspectedBlocks = [];
     let usedChars = 0;
-    for (const file of prioritizedFiles.slice(0, 6)) {
-      const block = formatBoundedLineNumberedContext(file, searchHits, Math.min(12000, Math.max(2000, maxContextChars - usedChars)));
+    for (const file of prioritizedFiles.slice(0, maxInspectedCount)) {
+      const block = formatBoundedLineNumberedContext(file, searchHits, Math.min(5000, Math.max(1500, maxContextChars - usedChars)));
       if (usedChars + block.length > maxContextChars && inspectedBlocks.length > 0) break;
       inspectedBlocks.push(block);
       usedChars += block.length;
@@ -446,34 +458,35 @@ class DeveloperRole extends BaseAgentRole {
 
     const investigationSummary = String(
       investigation.summary || taskContext.investigationSummary || ''
-    ).trim();
+    ).trim().slice(0, 1200);
     const searchEvidence = searchHits.length > 0
       ? searchHits
-        .slice(0, 15)
+        .slice(0, 8)
         .map(hit => `${hit.filePath}:${hit.line}: ${hit.preview}`)
         .join('\n')
       : '';
 
     const errorContext = taskContext.lastFailureOutput
-      ? `\n\nLatest command/test failure output:\n${taskContext.lastFailureOutput.slice(-2500)}`
+      ? `\n\nLatest failure/output:\n${taskContext.lastFailureOutput.slice(-1500)}`
       : '';
 
+    const existingList = Array.isArray(investigation.files) ? investigation.files : [];
     const prompt = [
       `Original user request: ${taskContext.originalGoal || taskContext.goal}`,
       taskContext.goal && taskContext.originalGoal && taskContext.goal !== taskContext.originalGoal
         ? `Task context: ${taskContext.goal}`
         : '',
-      taskContext.plan && taskContext.plan.summary ? `Plan summary: ${taskContext.plan.summary}` : '',
-      investigationSummary ? `Stage 02 investigation findings:\n${investigationSummary}` : '',
-      searchEvidence ? `Search evidence:\n${searchEvidence}` : '',
-      `Workspace files available: ${(investigation.files || []).slice(0, 40).join(', ')}`,
-      inspectedText ? `\nInspected File Contents (with 1-based line numbers):\n${inspectedText}` : '',
+      taskContext.plan && taskContext.plan.summary ? `Plan: ${taskContext.plan.summary}` : '',
+      investigationSummary ? `Investigation:\n${investigationSummary}` : '',
+      searchEvidence ? `Hits:\n${searchEvidence}` : '',
+      `Existing workspace files (DO NOT use action "create" on these; use "modify" only if changing them): ${existingList.slice(0, 40).join(', ') || '(none)'}`,
+      inspectedText ? `\nFile Contents (1-based lines):\n${inspectedText}` : '',
       errorContext
     ].filter(Boolean).join('\n');
 
     const allowDelete = /\b(delete|remove)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
     const allowRewrite = /\b(rewrite|replace\s+entire\s+file|regenerate\s+file)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
-    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || 2048);
+    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || (isScaffoldOrCreate ? 4096 : 1536));
 
     const RETRYABLE_PATCH_CODES = new Set([
       'RESPONSE_PARSE_ERROR',
@@ -481,14 +494,26 @@ class DeveloperRole extends BaseAgentRole {
       'MALFORMED_LINE_RANGE',
       'UNNECESSARY_FULL_REWRITE',
       'SYNTAX_VALIDATION_FAILED',
-      'UNRELATED_CODE_REMOVED'
+      'UNRELATED_CODE_REMOVED',
+      'CREATE_TARGET_EXISTS',
+      'FILE_NOT_FOUND'
     ]);
 
     const messages = [{ role: 'user', content: prompt }];
     let totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: false };
     let lastError = null;
 
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    const PATCH_ALIGNMENT_CODES = new Set([
+      'AMBIGUOUS_EXPECTED_TEXT',
+      'MALFORMED_LINE_RANGE',
+      'CREATE_TARGET_EXISTS',
+      'FILE_NOT_FOUND',
+      'UNNECESSARY_FULL_REWRITE'
+    ]);
+    const maxDeveloperAttempts = 3;
+    let lastAttemptChanges = [];
+
+    for (let attempt = 1; attempt <= maxDeveloperAttempts; attempt++) {
       if (deps.signal && deps.signal.aborted) {
         const abortErr = new Error('Developer task was cancelled.');
         abortErr.name = 'AbortError';
@@ -525,6 +550,15 @@ class DeveloperRole extends BaseAgentRole {
       try {
         const parsed = stripThinkingAndParseJson(response ? response.text : '');
         const rawChanges = Array.isArray(parsed.changes) ? parsed.changes : [];
+        lastAttemptChanges = rawChanges;
+        if (rawChanges.length === 0 && taskContext.editsRequired && attempt < 2 && !(deps.signal && deps.signal.aborted)) {
+          messages.push({ role: 'assistant', content: String((response && response.text) || '').slice(0, 1500) });
+          messages.push({
+            role: 'user',
+            content: 'You returned "changes": []. The user explicitly asked to apply/fix a file. Return ONLY valid JSON with at least one targeted edit in "changes" for the target file.'
+          });
+          continue;
+        }
         // Deduplicate identical filePath entries if the model accidentally emitted the same file twice
         const seenFiles = new Set();
         const changes = [];
@@ -536,6 +570,18 @@ class DeveloperRole extends BaseAgentRole {
           const norm = typeof ch.filePath === 'string' ? ch.filePath.replace(/\\/g, '/').replace(/^\.\//, '') : '';
           if (norm && seenFiles.has(norm)) {
             continue;
+          }
+          // Skip redundant no-op 'create' when the exact same content already exists on disk
+          if (ch.action === 'create' && norm && taskContext.workspaceRoot && typeof ch.newContent === 'string') {
+            const existingPath = path.resolve(taskContext.workspaceRoot, norm);
+            if (fs.existsSync(existingPath)) {
+              try {
+                const diskText = fs.readFileSync(existingPath, 'utf8');
+                if (diskText === ch.newContent) {
+                  continue;
+                }
+              } catch (_) {}
+            }
           }
           if (norm) seenFiles.add(norm);
           changes.push(ch);
@@ -563,17 +609,38 @@ class DeveloperRole extends BaseAgentRole {
           findings: Array.isArray(parsed.findings) ? parsed.findings : [],
           assumptions: Array.isArray(parsed.assumptions) ? parsed.assumptions : [],
           suggestedCommand: parsed.suggestedCommand ? String(parsed.suggestedCommand).trim() : null,
+          hasMoreChanges: Boolean(parsed.hasMoreChanges),
           patchSet,
           usage: totalUsage,
           attempts: attempt
         };
       } catch (err) {
         lastError = err;
-        if (attempt < 2 && RETRYABLE_PATCH_CODES.has(err.code) && !(deps.signal && deps.signal.aborted)) {
+        const canRetryParse = attempt < 2 && RETRYABLE_PATCH_CODES.has(err.code);
+        const canRetryPatchAlignment = attempt < maxDeveloperAttempts && PATCH_ALIGNMENT_CODES.has(err.code);
+        if ((canRetryParse || canRetryPatchAlignment) && !(deps.signal && deps.signal.aborted)) {
+          let freshContextSnippet = '';
+          if (PATCH_ALIGNMENT_CODES.has(err.code) && taskContext.workspaceRoot) {
+            const candidatePaths = new Set();
+            if (err.filePath) candidatePaths.add(err.filePath);
+            for (const ch of lastAttemptChanges || []) {
+              if (ch && typeof ch.filePath === 'string') candidatePaths.add(ch.filePath);
+            }
+            const blocks = [];
+            for (const fp of Array.from(candidatePaths).slice(0, 4)) {
+              try {
+                const diskFile = fileTools.readWorkspaceFile(taskContext.workspaceRoot, fp, { maxBytes: 8000, useCache: false });
+                blocks.push(formatBoundedLineNumberedContext(diskFile, [], 4000));
+              } catch (_) {}
+            }
+            if (blocks.length > 0) {
+              freshContextSnippet = `\n\nExact current 1-based file contents on disk (use these exact lines for "modify" edits, and NEVER emit "create" for files that already exist):\n${blocks.join('\n\n')}`;
+            }
+          }
           messages.push({ role: 'assistant', content: String((response && response.text) || '').slice(0, 1500) });
           messages.push({
             role: 'user',
-            content: `Your previous response failed validation (${err.code}: ${err.message}). Return ONLY valid JSON with accurate 1-based line numbers and targeted "edits" matching the exact original lines.`
+            content: `Your previous response failed validation (${err.code}: ${err.message}). Return ONLY valid JSON with accurate 1-based line numbers and targeted "edits" matching the exact original lines.${freshContextSnippet}`
           });
           continue;
         }
@@ -621,7 +688,7 @@ class ReviewerRole extends BaseAgentRole {
   async execute(taskContext) {
     const editsRequested = Boolean(
       (taskContext.plan && taskContext.plan.shouldModify) ||
-      /\b(fix|repair|modify|edit|patch|implement|update|correct)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
+      /\b(fix|repair|modify|edit|patch|implement|update|correct|apply|change|create|creat|add|write)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
     );
     const terminalEnabled = taskContext.terminalEnabled !== false;
     const appliedVerification = Boolean(taskContext.appliedVerification);
