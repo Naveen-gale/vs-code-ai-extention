@@ -60,6 +60,7 @@ const { SecretManager } = require('../src/security/secretManager');
 const { UsageTracker } = require('../src/usage/usageTracker');
 const { ProviderManager } = require('../src/providers/providerManager');
 const { LimitTracker, ErrorCategory } = require('../src/usage/limitTracker');
+const { ProviderHealthMonitor, HealthState } = require('../src/providers/providerHealthMonitor');
 const { DEFAULT_STAGE_04_POLICY } = require('../src/agent/toolRegistry');
 const { TerminalPermissionMode } = require('../src/agent/permissionManager');
 
@@ -101,6 +102,18 @@ async function test(name, fn) {
 }
 
 (async () => {
+  await test('Health monitor: credentials are unverified until inference succeeds; 429 cooldown and manual recheck are safe', async () => {
+    const monitor = new ProviderHealthMonitor();
+    assert.strictEqual(monitor.get('groq', 'model-a').state, HealthState.UNVERIFIED);
+    const limited = monitor.recordFailure('groq', 'model-a', { category: ErrorCategory.RATE_LIMIT, retryAfterSeconds: 3 });
+    assert.strictEqual(limited.state, HealthState.RATE_LIMITED);
+    assert.strictEqual(monitor.isCandidateAvailable('groq', 'model-a'), false);
+    const reset = monitor.recheck('groq', 'model-a');
+    assert.strictEqual(reset.state, HealthState.UNVERIFIED);
+    assert.strictEqual(monitor.isCandidateAvailable('groq', 'model-a'), true);
+    assert.strictEqual(monitor.recordSuccess('groq', 'model-a', 12).state, HealthState.HEALTHY);
+  });
+
   // TEST 1: Section 12 Exact Chain — Groq (INVALID_API_KEY) -> FreeLLMAPI (malformed JSON) -> Gemini (valid)
   await test('TEST 1 (Section 12 Chain): Groq INVALID_API_KEY -> FreeLLMAPI malformed JSON -> Gemini succeeds & continues task', async () => {
     const ws = makeTempDir('laven-chain-');
