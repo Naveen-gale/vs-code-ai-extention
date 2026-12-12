@@ -209,16 +209,26 @@ class LimitTracker {
       category = ErrorCategory.INVALID_API_KEY;
     } else if (status === 403 || combined.includes('permission denied') || combined.includes('forbidden') || combined.includes('access denied') || combined.includes('not found for account')) {
       category = ErrorCategory.PERMISSION_DENIED;
-    } else if (combined.includes('unsupported model') || combined.includes('model is not supported')) {
+    } else if (
+      combined.includes('unsupported model') ||
+      combined.includes('model is not supported') ||
+      combined.includes('decommissioned') ||
+      combined.includes('deprecated') ||
+      combined.includes('no longer supported')
+    ) {
       category = ErrorCategory.UNSUPPORTED_MODEL;
     } else if (
       status === 404 ||
+      (status === 400 && combined.includes('model')) ||
       combined.includes('model not found') ||
+      combined.includes('model_not_found') ||
       combined.includes('does not exist') ||
+      combined.includes('not found for api version') ||
       combined.includes('no endpoints found') ||
       combined.includes('model is unavailable') ||
       combined.includes('model unavailable') ||
-      combined.includes('not a valid model')
+      combined.includes('not a valid model') ||
+      combined.includes('invalid model')
     ) {
       category = ErrorCategory.MODEL_NOT_FOUND;
     } else if (status === 408 || error?.name === 'AbortError' || combined.includes('timeout') || combined.includes('timed out') || combined.includes('aborted')) {

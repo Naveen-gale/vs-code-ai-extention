@@ -295,7 +295,10 @@ class InvestigatorRole extends BaseAgentRole {
       }
     }
 
+    const isBackendProviderTask = /\b(?:provider|failover|fallback|gemini|groq|freellmapi|mistral|openrouter|cohere|ollama|openai|deepseek|huggingface|nvidia|cloudflare|api\s*key|terminal|spawn|command\s*policy|router)\b/i.test(goalLower) &&
+      !/\b(?:frontend|react|vite|ui|theme|usetheme|hook|hooks|component|navbar|sidebar|css|html|dashboard|page|pages|jsx|tsx)\b/i.test(goalLower);
     const importance = (file) => {
+      if (isBackendProviderTask && /^(?:frontend|client|web)\//i.test(file)) return 0;
       if (/^(package\.json|pyproject\.toml|requirements\.txt|pom\.xml|build\.gradle|Cargo\.toml|go\.mod)$/i.test(file)) return 45;
       if (/^(readme|index|main|app|server|extension)\.(?:md|mjs|cjs|js|jsx|ts|tsx|py|java|html)$/i.test(path.basename(file))) return 35;
       if (/(^|\/)(src|app|lib|server|client|frontend|backend)\//i.test(file)) return 15;
@@ -496,7 +499,8 @@ class DeveloperRole extends BaseAgentRole {
       'SYNTAX_VALIDATION_FAILED',
       'UNRELATED_CODE_REMOVED',
       'CREATE_TARGET_EXISTS',
-      'FILE_NOT_FOUND'
+      'FILE_NOT_FOUND',
+      'UNRELATED_FILE_TARGET'
     ]);
 
     const messages = [{ role: 'user', content: prompt }];
@@ -508,7 +512,8 @@ class DeveloperRole extends BaseAgentRole {
       'MALFORMED_LINE_RANGE',
       'CREATE_TARGET_EXISTS',
       'FILE_NOT_FOUND',
-      'UNNECESSARY_FULL_REWRITE'
+      'UNNECESSARY_FULL_REWRITE',
+      'UNRELATED_FILE_TARGET'
     ]);
     const maxDeveloperAttempts = 3;
     let lastAttemptChanges = [];
@@ -593,6 +598,7 @@ class DeveloperRole extends BaseAgentRole {
             ? editTools.preparePatchSet(changes, {
               workspaceRoot: taskContext.workspaceRoot,
               taskId: taskContext.taskId || null,
+              goal: taskContext.originalGoal || taskContext.goal || '',
               allowDelete,
               allowRewrite
             })

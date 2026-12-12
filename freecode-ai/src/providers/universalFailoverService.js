@@ -228,6 +228,8 @@ class UniversalFailoverService {
     const excludedProviders = new Set(options.excludedProviders || []);
     const excludedModels = new Set(options.excludedModels || []);
     const maxAttempts = Math.max(1, Number(options.maxAttempts) || 10);
+    const maxSameProviderModels = Number.isFinite(options.maxSameProviderModels) ? options.maxSameProviderModels : 2;
+    const sameProviderAttempts = new Map();
     const failures = [];
 
     const candidates = await this.getCandidates(initialProvider, initialModel, {
@@ -254,6 +256,11 @@ class UniversalFailoverService {
       if (excludedModels.has(modelKey)) continue;
       if (!this._isProviderHealthy(candidate.providerId)) continue;
       if (this.healthMonitor && !this.healthMonitor.isCandidateAvailable(candidate.providerId, candidate.model)) continue;
+      if ((sameProviderAttempts.get(candidate.providerId) || 0) >= maxSameProviderModels) {
+        excludedProviders.add(candidate.providerId);
+        continue;
+      }
+      sameProviderAttempts.set(candidate.providerId, (sameProviderAttempts.get(candidate.providerId) || 0) + 1);
 
       const meta = PROVIDER_METADATA[candidate.providerId] || { name: candidate.providerId, requiresApiKey: false };
       let apiKey = null;
