@@ -97,7 +97,35 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
 
   if (!workspaceRoot) return commands;
 
-  const pkgPath = path.join(workspaceRoot, 'package.json');
+  let projectDir = workspaceRoot;
+  let cdPrefix = '';
+  let pkgPath = path.join(workspaceRoot, 'package.json');
+  if (!fs.existsSync(pkgPath)) {
+    const dirHintMatch = rawGoal.match(/\b(?:folder\s+named|directory\s+named|inside|in)\s+[`'"]?([A-Za-z0-9_.-]+)[`'"]?/i);
+    const candidateDirs = [
+      dirHintMatch ? dirHintMatch[1] : null,
+      'frontend',
+      'client',
+      'web',
+      'app'
+    ].filter(Boolean);
+    for (const sub of candidateDirs) {
+      const subPkg = path.join(workspaceRoot, sub, 'package.json');
+      if (fs.existsSync(subPkg)) {
+        projectDir = path.join(workspaceRoot, sub);
+        cdPrefix = `cd ${sub} && `;
+        pkgPath = subPkg;
+        // Rewrite bare npm/pnpm/yarn/npx commands extracted from the prompt to run inside the detected project subdir
+        for (let i = 0; i < commands.length; i++) {
+          if (/^(?:npm|pnpm|yarn|npx)\b/i.test(commands[i])) {
+            commands[i] = `${cdPrefix}${commands[i]}`;
+          }
+        }
+        break;
+      }
+    }
+  }
+
   let pkg = null;
   if (fs.existsSync(pkgPath)) {
     try {
@@ -105,40 +133,51 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
     } catch (_) {}
   }
 
-  const pkgMgr = detectPackageManager(workspaceRoot);
+  const pkgMgr = detectPackageManager(projectDir);
   const wantsInstall = /\b(?:install\s+(?:the\s+)?dependencies|install\s+packages|npm\s+install|pip\s+install)\b/i.test(lower);
   const wantsBuild = /\b(?:build|compile|bundle|typecheck)\b/i.test(lower);
   const wantsTest = /\b(?:test|tests|unit\s+tests?|pytest|jest|vitest)\b/i.test(lower);
   const wantsStartOrRun = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server)|start\s+(?:the\s+)?(?:project|app|server|dev)|startup\s+errors?)\b/i.test(lower);
 
-  if (wantsInstall) {
+  const hasDeclaredDeps = Boolean(
+    pkg &&
+    ((pkg.dependencies && Object.keys(pkg.dependencies).length > 0) ||
+     (pkg.devDependencies && Object.keys(pkg.devDependencies).length > 0))
+  );
+  if ((wantsInstall || hasDeclaredDeps) && pkg) {
     if (pkgMgr === 'pnpm' || pkgMgr === 'yarn' || pkgMgr === 'npm') {
-      if (!fs.existsSync(path.join(workspaceRoot, 'node_modules'))) {
-        pushUnique(`${pkgMgr} install`);
+      if (!fs.existsSync(path.join(projectDir, 'node_modules'))) {
+        const installCmd = `${cdPrefix}${pkgMgr} install`;
+        if (!commands.includes(installCmd)) {
+          commands.unshift(installCmd);
+        }
       }
-    } else if (pkgMgr === 'pip' && fs.existsSync(path.join(workspaceRoot, 'requirements.txt'))) {
-      pushUnique('pip install -r requirements.txt');
+    } else if (pkgMgr === 'pip' && fs.existsSync(path.join(projectDir, 'requirements.txt'))) {
+      const pipCmd = `${cdPrefix}pip install -r requirements.txt`;
+      if (!commands.includes(pipCmd)) {
+        commands.unshift(pipCmd);
+      }
     }
   }
 
   if (wantsBuild && pkg && pkg.scripts && pkg.scripts.build) {
-    pushUnique(`${pkgMgr === 'pnpm' || pkgMgr === 'yarn' ? pkgMgr : 'npm'} run build`);
+    pushUnique(`${cdPrefix}${pkgMgr === 'pnpm' || pkgMgr === 'yarn' ? pkgMgr : 'npm'} run build`);
   }
 
   if (wantsTest) {
-    const detected = testRunner.detectTestCommand(workspaceRoot);
+    const detected = testRunner.detectTestCommand(projectDir);
     if (detected && detected.command) {
-      pushUnique(detected.command);
+      pushUnique(cdPrefix && !detected.command.startsWith('cd ') ? `${cdPrefix}${detected.command}` : detected.command);
     }
   }
 
   if (wantsStartOrRun && commands.length === 0) {
     if (pkg && pkg.scripts) {
-      if (pkg.scripts.start) pushUnique('npm start');
-      else if (pkg.scripts.dev) pushUnique('npm run dev');
-      else if (pkg.scripts.test && !pkg.scripts.test.includes('no test specified')) pushUnique('npm test');
-    } else if (pkg && pkg.main && fs.existsSync(path.join(workspaceRoot, pkg.main))) {
-      pushUnique(`node ${pkg.main}`);
+      if (pkg.scripts.start) pushUnique(`${cdPrefix}npm start`);
+      else if (pkg.scripts.dev) pushUnique(`${cdPrefix}npm run dev`);
+      else if (pkg.scripts.test && !pkg.scripts.test.includes('no test specified')) pushUnique(`${cdPrefix}npm test`);
+    } else if (pkg && pkg.main && fs.existsSync(path.join(projectDir, pkg.main))) {
+      pushUnique(`${cdPrefix}node ${pkg.main}`);
     } else if (fs.existsSync(path.join(workspaceRoot, 'index.js'))) {
       pushUnique('node index.js');
     } else if (fs.existsSync(path.join(workspaceRoot, 'app.py'))) {
@@ -288,15 +327,22 @@ async function runExecutionLoop({
 
     // Missing dependency recovery if manifest exists and install hasn't been tried yet
     if (analysis.category === 'MISSING_DEPENDENCY' && !installRecoveryTried && workspaceRoot) {
-      const pkgMgr = detectPackageManager(workspaceRoot);
-      if (pkgMgr === 'npm' || pkgMgr === 'pnpm' || pkgMgr === 'yarn') {
+      const failDir = (execResult && execResult.workingDirectory && fs.existsSync(execResult.workingDirectory))
+        ? execResult.workingDirectory
+        : workspaceRoot;
+      const relFailDir = path.relative(workspaceRoot, failDir).replace(/\\/g, '/');
+      const subdirPrefix = (relFailDir && relFailDir !== '.' && !relFailDir.startsWith('..'))
+        ? `cd ${relFailDir} && `
+        : '';
+      const pkgMgr = detectPackageManager(failDir);
+      if ((pkgMgr === 'npm' || pkgMgr === 'pnpm' || pkgMgr === 'yarn') && fs.existsSync(path.join(failDir, 'package.json'))) {
         installRecoveryTried = true;
-        queue.unshift(`${pkgMgr} install`);
+        queue.unshift(`${subdirPrefix}${pkgMgr} install`);
         continue;
       }
-      if (pkgMgr === 'pip' && fs.existsSync(path.join(workspaceRoot, 'requirements.txt'))) {
+      if (pkgMgr === 'pip' && fs.existsSync(path.join(failDir, 'requirements.txt'))) {
         installRecoveryTried = true;
-        queue.unshift('pip install -r requirements.txt');
+        queue.unshift(`${subdirPrefix}pip install -r requirements.txt`);
         continue;
       }
     }

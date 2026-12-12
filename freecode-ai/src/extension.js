@@ -10,7 +10,8 @@ const { registerInlineProvider } = require("./autocomplete/inlineProvider");
 const { StatusBarManager } = require("./statusbar/statusBarManager");
 const { ProviderQuickPick } = require("./statusbar/providerQuickPick");
 const { AgentController } = require("./agent/agentController");
-const { fileTools } = require("./agent/tools/fileTools");
+const { fileTools } = require("./agent/tools/fileTools");    
+
 
 /**
  * Activates the FreeCode AI extension.

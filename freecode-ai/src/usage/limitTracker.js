@@ -9,6 +9,8 @@ const ErrorCategory = {
   INVALID_API_KEY: 'INVALID_API_KEY',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
   MODEL_NOT_FOUND: 'MODEL_NOT_FOUND',
+  UNSUPPORTED_MODEL: 'UNSUPPORTED_MODEL',
+  PROVIDER_UNAVAILABLE: 'PROVIDER_UNAVAILABLE',
   TIMEOUT: 'TIMEOUT',
   NETWORK_ERROR: 'NETWORK_ERROR',
   SERVER_ERROR: 'SERVER_ERROR',
@@ -162,16 +164,29 @@ class LimitTracker {
     let category = ErrorCategory.UNKNOWN;
     let retryAfterSeconds = this._extractRetryAfter(effectiveHeaders);
 
-    if (code === 'EMPTY_RESPONSE' || combined.includes('empty response') || combined.includes('returned no text')) {
+    if (code === 'CANCELLED' || status === 499 || combined.includes('aborted by user') || combined.includes('cancelled')) {
+      category = ErrorCategory.TIMEOUT;
+      retryAfterSeconds = 0;
+    } else if (code === 'EMPTY_RESPONSE' || code === 'EMPTY_PLAN_RESPONSE' || combined.includes('empty response') || combined.includes('returned no text')) {
       category = ErrorCategory.EMPTY_RESPONSE;
       retryAfterSeconds = 1;
-    } else if (code === 'MALFORMED_RESPONSE' || code === 'INVALID_RESPONSE' || combined.includes('malformed json') || combined.includes('invalid json')) {
-      category = code === 'INVALID_RESPONSE' ? ErrorCategory.INVALID_RESPONSE : ErrorCategory.MALFORMED_RESPONSE;
+    } else if (
+      code === 'MALFORMED_RESPONSE' ||
+      code === 'INVALID_RESPONSE' ||
+      code === 'RESPONSE_PARSE_ERROR' ||
+      code === 'INVALID_PATCH_JSON' ||
+      combined.includes('malformed json') ||
+      combined.includes('invalid json') ||
+      combined.includes('unexpected token')
+    ) {
+      category = (code === 'INVALID_RESPONSE' || code === 'INVALID_PATCH_JSON')
+        ? ErrorCategory.INVALID_RESPONSE
+        : ErrorCategory.MALFORMED_RESPONSE;
       retryAfterSeconds = 1;
-    } else if (code === 'STREAM_INTERRUPTED' || combined.includes('stream interrupted') || combined.includes('incomplete stream')) {
+    } else if (code === 'STREAM_INTERRUPTED' || combined.includes('stream interrupted') || combined.includes('incomplete stream') || combined.includes('ended before completion')) {
       category = ErrorCategory.STREAM_INTERRUPTED;
       retryAfterSeconds = 1;
-    } else if (status === 413 || combined.includes('context length') || combined.includes('context window') || combined.includes('too many tokens') || combined.includes('maximum context')) {
+    } else if (status === 413 || combined.includes('context length') || combined.includes('context window') || combined.includes('too many tokens') || combined.includes('maximum context') || combined.includes('context overflow')) {
       category = ErrorCategory.CONTEXT_TOO_LARGE;
     } else if (status === 429 || combined.includes('rate limit') || combined.includes('rate_limit') || combined.includes('too many requests')) {
       if (combined.includes('quota') || combined.includes('insufficient_quota') || combined.includes('exceeded your current quota') || combined.includes('billing')) {
@@ -185,6 +200,7 @@ class LimitTracker {
     } else if (
       status === 401 ||
       combined.includes('invalid api key') ||
+      combined.includes('incorrect api key') ||
       combined.includes('api key not valid') ||
       combined.includes('unauthorized') ||
       combined.includes('authentication') ||
@@ -193,6 +209,8 @@ class LimitTracker {
       category = ErrorCategory.INVALID_API_KEY;
     } else if (status === 403 || combined.includes('permission denied') || combined.includes('forbidden') || combined.includes('access denied') || combined.includes('not found for account')) {
       category = ErrorCategory.PERMISSION_DENIED;
+    } else if (combined.includes('unsupported model') || combined.includes('model is not supported')) {
+      category = ErrorCategory.UNSUPPORTED_MODEL;
     } else if (
       status === 404 ||
       combined.includes('model not found') ||
@@ -203,10 +221,22 @@ class LimitTracker {
       combined.includes('not a valid model')
     ) {
       category = ErrorCategory.MODEL_NOT_FOUND;
-    } else if (status === 408 || status === 499 || error?.name === 'AbortError' || combined.includes('timeout') || combined.includes('timed out') || combined.includes('aborted')) {
+    } else if (status === 408 || error?.name === 'AbortError' || combined.includes('timeout') || combined.includes('timed out') || combined.includes('aborted')) {
       category = ErrorCategory.TIMEOUT;
-    } else if (combined.includes('econnrefused') || combined.includes('fetch failed') || combined.includes('network error') || combined.includes('enotfound') || combined.includes('offline')) {
+    } else if (
+      combined.includes('econnrefused') ||
+      combined.includes('econnreset') ||
+      combined.includes('fetch failed') ||
+      combined.includes('network error') ||
+      combined.includes('enotfound') ||
+      combined.includes('eai_again') ||
+      combined.includes('dns') ||
+      combined.includes('offline')
+    ) {
       category = ErrorCategory.NETWORK_ERROR;
+      retryAfterSeconds = retryAfterSeconds || 30;
+    } else if (combined.includes('provider unavailable') || combined.includes('no provider configured') || combined.includes('circuit breaker open')) {
+      category = ErrorCategory.PROVIDER_UNAVAILABLE;
       retryAfterSeconds = retryAfterSeconds || 30;
     } else if (status >= 500 && status < 600) {
       category = ErrorCategory.SERVER_ERROR;

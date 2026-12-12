@@ -7,6 +7,7 @@
  * and produces bounded, secret-redacted error summaries.
  */
 
+const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 const { redactTerminalOutput } = require('./commandPolicy');
@@ -111,10 +112,23 @@ function analyzeCommandFailure(execResult, options = {}) {
     category = TerminalErrorCategory.PERMISSION_DENIED;
     recoverable = false;
     suggestedRecovery = 'stop_and_report';
-  } else if (/\b(?:command not found|is not recognized as an internal or external command)\b/i.test(lower)) {
-    category = TerminalErrorCategory.COMMAND_NOT_FOUND;
-    recoverable = false;
-    suggestedRecovery = 'stop_and_report';
+  } else if (/\b(?:command not found|is not recognized as an internal or external command|operable program or batch file)\b/i.test(lower)) {
+    const workDir = (execResult && execResult.workingDirectory) || options.workspaceRoot || null;
+    const hasPkgWithoutNodeModules = Boolean(
+      workDir &&
+      fs.existsSync(path.join(workDir, 'package.json')) &&
+      !fs.existsSync(path.join(workDir, 'node_modules'))
+    );
+    const isCoreRuntimeCmd = /\b'(?:node|npm|npx|pnpm|yarn|python|python3|py|git)'\s+is\s+not\s+recognized/i.test(lower);
+    if (hasPkgWithoutNodeModules && !isCoreRuntimeCmd) {
+      category = TerminalErrorCategory.MISSING_DEPENDENCY;
+      recoverable = true;
+      suggestedRecovery = 'install_or_fix_import';
+    } else {
+      category = TerminalErrorCategory.COMMAND_NOT_FOUND;
+      recoverable = false;
+      suggestedRecovery = 'stop_and_report';
+    }
   } else if (/cannot find module|modulenotfounderror|err_module_not_found|no module named/i.test(lower)) {
     category = TerminalErrorCategory.MISSING_DEPENDENCY;
     recoverable = true;
@@ -157,7 +171,9 @@ function analyzeCommandFailure(execResult, options = {}) {
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(l => /error|exception|failed|cannot find|traceback|syntax|assert/i.test(l));
-  const summaryLine = errorLines[0] || boundedOutput.split(/\r?\n/).filter(Boolean).slice(-1)[0] || `Command exited with code ${execResult?.exitCode}`;
+  const summaryLine = (execResult && execResult.timedOut)
+    ? `Command "${execResult.command || ''}" timed out after ${Math.round((execResult.durationMs || 0) / 1000)}s.`
+    : (errorLines[0] || boundedOutput.split(/\r?\n/).filter(Boolean).slice(-1)[0] || `Command exited with code ${execResult?.exitCode}`);
   const fingerprint = crypto
     .createHash('sha256')
     .update(`${category}:${summaryLine.slice(0, 160)}`)

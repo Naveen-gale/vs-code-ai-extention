@@ -103,7 +103,7 @@ function validateJavaScriptSyntax(code, filePath) {
     };
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
-    if (/\b(?:Cannot use import statement outside a module|Unexpected token 'export')\b/i.test(msg)) {
+    if (/\b(?:Cannot use import statement outside a module|Unexpected token ['"]?export['"]?)/i.test(msg)) {
       return {
         checked: false,
         valid: true,

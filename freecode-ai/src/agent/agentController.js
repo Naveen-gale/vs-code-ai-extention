@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const { getDefaultModelId } = require('../config/modelRegistry');
 const { getDefaultModels } = require('../config/modelRegistry');
 const { ProviderFactory } = require('../providers/providerFactory');
+const { UniversalFailoverService, getRecoveryPolicy } = require('../providers/universalFailoverService');
 const { ModelRouter } = require('../router/modelRouter');
 const { FallbackManager } = require('../router/fallbackManager');
 const {
@@ -55,7 +56,16 @@ const RECOVERABLE_CATEGORIES = new Set([
   'TIMEOUT',
   'INVALID_API_KEY',
   'PERMISSION_DENIED',
-  'MODEL_NOT_FOUND'
+  'MODEL_NOT_FOUND',
+  'UNSUPPORTED_MODEL',
+  'PROVIDER_UNAVAILABLE',
+  'EMPTY_RESPONSE',
+  'MALFORMED_RESPONSE',
+  'INVALID_RESPONSE',
+  'STREAM_INTERRUPTED',
+  'CONTEXT_TOO_LARGE',
+  'RESPONSE_PARSE_ERROR',
+  'EMPTY_PLAN_RESPONSE'
 ]);
 
 const STAGE_LABELS = Object.freeze({
@@ -562,18 +572,26 @@ class AgentController {
   }
 
   async _invokeRoleWithProviderInternal(task, roleInstance, roleContext, options = {}) {
-    const excludedProviders = new Set();
-    const excludedModels = new Set();
+    const taskExcludedProviders = task._excludedProviders instanceof Set
+      ? task._excludedProviders
+      : (task._excludedProviders = new Set());
+    const taskExcludedModels = task._excludedModels instanceof Set
+      ? task._excludedModels
+      : (task._excludedModels = new Set());
+
+    const excludedProviders = new Set(taskExcludedProviders);
+    const excludedModels = new Set(taskExcludedModels);
     const attemptFailures = [];
     let freeLlmSmartDowngraded = false;
     let lastProviderId = null;
+    let lastParseError = null;
     let attempt = 0;
-    let maxAttempts = options.autoFallback === false ? 1 : 2;
+    let maxAttempts = options.autoFallback === false ? 1 : 3;
     if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
       try {
         const chain = await this.fallbackManager.getPriorityChain();
-        if (Array.isArray(chain) && chain.length > 1) {
-          maxAttempts = Math.min(chain.length * 3, 12);
+        if (Array.isArray(chain) && chain.length > 0) {
+          maxAttempts = Math.min(Math.max(chain.length * 3, 4), 12);
         }
       } catch (_) {}
     }
@@ -613,6 +631,12 @@ class AgentController {
           if (route.providerInstance) route.providerInstance.model = 'auto';
         }
       } catch (routeErr) {
+        if (lastParseError && attemptFailures.length <= 1) {
+          if (lastParseError.code === 'RESPONSE_PARSE_ERROR' || lastParseError.code === 'EMPTY_PLAN_RESPONSE') {
+            lastParseError.classification = { category: lastParseError.code, message: lastParseError.message };
+          }
+          throw lastParseError;
+        }
         if (!routeErr.stage) routeErr.stage = defaultStageForRole(roleInstance.roleName);
         if (attemptFailures.length > 0) {
           routeErr.attemptFailures = attemptFailures;
@@ -693,26 +717,35 @@ class AgentController {
           return { interrupted: true };
         }
 
-        const isInternalParseOrPatchError =
-          err.stage === 'response_parsing' ||
+        const isPatchGenError =
           err.stage === 'patch_generation' ||
+          err.code === 'MISSING_PATCH_PROPERTY' ||
+          err.code === 'AMBIGUOUS_EXPECTED_TEXT' ||
+          err.code === 'FILE_NOT_FOUND' ||
+          err.code === 'PATH_OUTSIDE_WORKSPACE';
+
+        const isResponseParseError =
+          err.stage === 'response_parsing' ||
           err.code === 'RESPONSE_PARSE_ERROR' ||
           err.code === 'INVALID_PATCH_JSON' ||
-          err.code === 'EMPTY_PLAN_RESPONSE';
+          err.code === 'EMPTY_PLAN_RESPONSE' ||
+          err.code === 'EMPTY_RESPONSE' ||
+          err.code === 'MALFORMED_RESPONSE' ||
+          err.code === 'INVALID_RESPONSE' ||
+          err.code === 'STREAM_INTERRUPTED';
 
-        if (isInternalParseOrPatchError) {
-          const isProviderResponseFailure =
-            err.code === 'EMPTY_RESPONSE' ||
-            err.code === 'MALFORMED_RESPONSE' ||
-            err.code === 'INVALID_RESPONSE' ||
-            err.code === 'STREAM_INTERRUPTED';
-          if (isProviderResponseFailure) {
-            excludedModels.add(route.model);
-            err.stage = 'provider_request';
-            err.providerId = route.providerId;
-            err.providerName = route.providerName;
-            err.model = route.model;
-          } else {
+        if (isPatchGenError && !isResponseParseError) {
+          if (err.usage) {
+            this._recordTaskUsageSuccess(task, route.providerId, err.usage);
+          }
+          err.stage = err.stage || 'patch_generation';
+          err.providerId = route.providerId;
+          err.providerName = route.providerName;
+          err.model = route.model;
+          throw err;
+        }
+
+        if (isResponseParseError) {
           if (err.usage) {
             this._recordTaskUsageSuccess(task, route.providerId, err.usage);
           }
@@ -720,17 +753,28 @@ class AgentController {
           err.providerId = route.providerId;
           err.providerName = route.providerName;
           err.model = route.model;
-          throw err;
-          }
+          lastParseError = err;
+          if (!err.code) err.code = 'MALFORMED_RESPONSE';
         }
+
+        const failoverSvc = new UniversalFailoverService({
+          providerManager: this.providerManager,
+          secretManager: this.secretManager,
+          usageTracker: this.usageTracker,
+          quotaManager: this.quotaManager,
+          fallbackManager: this.fallbackManager,
+          providerFactory: this._providerFactory
+        });
 
         let classification = { category: 'UNKNOWN', retryAfterSeconds: null, message: err.message };
         if (this.quotaManager) {
           classification = await this.quotaManager.recordFailure(route.providerId, route.model, err, err.headers || null);
         } else if (this.usageTracker) {
           classification = await this.usageTracker.recordFailure(route.providerId, route.model, err, err.headers || null);
+        } else {
+          classification = failoverSvc.classify(err, err.headers || null);
         }
-        if (this.providerManager) {
+        if (this.providerManager && ['INVALID_API_KEY', 'PERMISSION_DENIED', 'NETWORK_ERROR', 'SERVER_ERROR'].includes(classification.category)) {
           this.providerManager.setConnectionState(route.providerId, 'error');
         }
         this._recordTaskUsageFailure(task, route.providerId);
@@ -750,31 +794,37 @@ class AgentController {
         if (
           route.providerId === PROVIDERS.FREELLMAPI &&
           route.model === 'auto:smart' &&
-          classification.category === 'TIMEOUT' &&
+          (classification.category === 'TIMEOUT' || isResponseParseError) &&
           !freeLlmSmartDowngraded
         ) {
           freeLlmSmartDowngraded = true;
+          excludedModels.add(route.model);
+          excludedModels.add(`${route.providerId}:${route.model}`);
           maxAttempts += 1;
           this._appendEvent(task, {
             role: roleInstance.roleName,
             eventType: 'provider_retry',
-            message: 'FreeLLMAPI (auto:smart) timed out. Retrying with FreeLLMAPI (auto).'
+            message: `FreeLLMAPI (auto:smart) failed (${classification.category}). Switching to FreeLLMAPI (auto).`
           });
           continue;
         }
 
         excludedModels.add(route.model);
+        excludedModels.add(`${route.providerId}:${route.model}`);
+        taskExcludedModels.add(`${route.providerId}:${route.model}`);
+
+        const policy = getRecoveryPolicy(classification.category);
         const sameProviderAlternative = getDefaultModels(route.providerId)
-          .find(model => model && model.id && !excludedModels.has(model.id));
-        const preventModelRetry =
-          classification.category === 'INVALID_API_KEY' ||
-          classification.category === 'PERMISSION_DENIED' ||
-          classification.category === 'TIMEOUT';
-        if (!sameProviderAlternative || preventModelRetry) {
+          .find(model => model && model.id && !excludedModels.has(model.id) && !excludedModels.has(`${route.providerId}:${model.id}`));
+
+        if (policy.excludeProvider || !sameProviderAlternative) {
           excludedProviders.add(route.providerId);
+          if (classification.category === 'INVALID_API_KEY' || classification.category === 'PERMISSION_DENIED') {
+            taskExcludedProviders.add(route.providerId);
+          }
         }
         err.classification = err.classification || classification;
-        err.stage = err.stage || defaultStageForRole(roleInstance.roleName);
+        err.stage = isResponseParseError ? 'response_parsing' : (err.stage || defaultStageForRole(roleInstance.roleName));
         err.providerId = route.providerId;
         err.providerName = route.providerName;
         err.model = route.model;
@@ -788,8 +838,8 @@ class AgentController {
         });
         err.attemptFailures = attemptFailures;
 
-        const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category);
-        if (attempt < maxAttempts && isRecoverable && sameProviderAlternative && !preventModelRetry) {
+        const isRecoverable = RECOVERABLE_CATEGORIES.has(classification.category) || policy.recoverable;
+        if (attempt < maxAttempts && isRecoverable && sameProviderAlternative && !policy.excludeProvider) {
           this._appendEvent(task, {
             role: roleInstance.roleName,
             eventType: 'provider_retry',
@@ -798,25 +848,27 @@ class AgentController {
           continue;
         }
         if (attempt < maxAttempts && isRecoverable && this.fallbackManager) {
-          const chain = await this.fallbackManager.getPriorityChain();
-          const next = chain.find(item =>
-            item.id !== route.providerId &&
-            !excludedProviders.has(item.id) &&
-            !item.isCoolingDown
-          );
+          const nextCandidates = await failoverSvc.getCandidates(route.providerId, route.model, {
+            excludedProviders,
+            excludedModels,
+            skipDiscovery: true
+          });
+          const next = nextCandidates.find(c => c.providerId !== route.providerId) || nextCandidates[0] || null;
           if (next) {
-            if (this.providerManager) {
-              await this.providerManager.setActiveProvider(next.id);
+            if (next.providerId !== route.providerId && this.providerManager) {
+              await this.providerManager.setActiveProvider(next.providerId);
+              this._activeFailoverProvider = next.providerId;
             }
-            this._activeFailoverProvider = next.id;
             if (!Array.isArray(task.executionSummary.providerFailovers)) {
               task.executionSummary.providerFailovers = [];
             }
             task.executionSummary.providerFailovers.push({
               fromProvider: route.providerId,
               fromProviderName: route.providerName,
-              toProvider: next.id,
-              toProviderName: next.name,
+              fromModel: route.model,
+              toProvider: next.providerId,
+              toProviderName: next.providerName,
+              toModel: next.model,
               reason: classification.category,
               role: roleInstance.roleName,
               timestamp: new Date().toISOString()
@@ -824,7 +876,7 @@ class AgentController {
             this._appendEvent(task, {
               role: roleInstance.roleName,
               eventType: 'provider_retry',
-              message: `${route.providerName} failed (${classification.category}). Switching to priority fallback ${next.name}.`
+              message: `${route.providerName} (${route.model}) failed (${classification.category}). Switching to ${next.providerName} (${next.model}).`
             });
             continue;
           }
@@ -834,6 +886,9 @@ class AgentController {
           this.quotaManager.notifyRateLimitAndPromptSwitch(route.providerId, classification).catch(() => {});
         }
 
+        if (err.code === 'RESPONSE_PARSE_ERROR' || err.code === 'EMPTY_PLAN_RESPONSE') {
+          err.classification = { category: err.code, message: err.message };
+        }
         throw err;
       }
     }
@@ -1540,7 +1595,7 @@ class AgentController {
       (Array.isArray(options.explicitCommands) && options.explicitCommands.length > 0) ||
       /\b(?:run|execute|install|build|compile|start|serve|dev|test|tests|pytest|npm\s+|pnpm\s+|yarn\s+|pip\s+|python3?\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.js"|'[^']+\.js'|[\w./-]+\.js)|startup\s+errors?|build\s+failure)\b/i.test(goalText)
     );
-    const plannedLoopCommands = (terminalEnabled && explicitCommandGoal && !investigationOnly)
+    let plannedLoopCommands = (terminalEnabled && explicitCommandGoal && !investigationOnly)
       ? planExecutionCommands(goalText, investigation, workspaceRoot, {
         explicitCommand: options.explicitCommand,
         explicitCommands: options.explicitCommands,
@@ -1603,6 +1658,7 @@ class AgentController {
           plan: task.plan,
           workspaceRoot,
           investigation: developerInvestigation,
+          createdFiles: task.executionSummary.filesCreated || [],
           lastFailureOutput,
           editsRequired: explicitFixGoal
         },
@@ -1762,7 +1818,7 @@ class AgentController {
         }
       }
 
-      return { interrupted: false, applied: true, rejected: false };
+      return { interrupted: false, applied: true, rejected: false, hasMoreChanges: Boolean(devData.hasMoreChanges) };
     };
 
     if (needsDeveloperPass && (!testResult || !testResult.passed || task.plan.shouldModify || explicitFixGoal)) {
@@ -1787,6 +1843,52 @@ class AgentController {
         this.permissionManager.clearTask(task.id);
         return await this._saveAndBroadcast(task);
       }
+
+      if (devStatus && devStatus.applied) {
+        // Multi-round autonomous scaffold continuation when LLM sets hasMoreChanges or planned targetFiles remain missing
+        const plannedTargets = Array.isArray(task.plan && task.plan.targetFiles) ? task.plan.targetFiles : [];
+        let scaffoldRound = 1;
+        let wantMore = Boolean(devStatus.hasMoreChanges) || plannedTargets.some(rel => {
+          try { return rel && !fs.existsSync(path.resolve(workspaceRoot, rel)); } catch (_) { return false; }
+        });
+        while (wantMore && scaffoldRound < 4 && !editsRejected) {
+          scaffoldRound++;
+          if (investigation) {
+            const refreshedScan = fileTools.scanWorkspace(workspaceRoot, { maxEntries: 300 });
+            investigation.files = refreshedScan.files || investigation.files || [];
+          }
+          let nextStatus;
+          try {
+            nextStatus = await runDeveloperAndApproveEdits();
+          } catch (devErr) {
+            return await this._failTask(task, devErr);
+          }
+          if (nextStatus.interrupted) {
+            return await this._saveAndBroadcast(task);
+          }
+          if (editsRejected) {
+            this.transitionTaskState(task, AGENT_STATES.CANCELLED);
+            task.activeRole = null;
+            task.executionCompleted = false;
+            task.verificationSatisfied = false;
+            task.finalMessage = ReportGenerator.formatChatResponse(task);
+            this.permissionManager.clearTask(task.id);
+            return await this._saveAndBroadcast(task);
+          }
+          if (!nextStatus.applied) break;
+          wantMore = Boolean(nextStatus.hasMoreChanges) || plannedTargets.some(rel => {
+            try { return rel && !fs.existsSync(path.resolve(workspaceRoot, rel)); } catch (_) { return false; }
+          });
+        }
+      }
+
+      if (devStatus && devStatus.applied && terminalEnabled && explicitCommandGoal && !investigationOnly) {
+        plannedLoopCommands = planExecutionCommands(goalText, investigation, workspaceRoot, {
+          explicitCommand: options.explicitCommand,
+          explicitCommands: options.explicitCommands,
+          suggestedCommand
+        });
+      }
     }
 
     // ------------------------------------------------------------------
@@ -1801,8 +1903,8 @@ class AgentController {
             task,
             workspaceRoot,
             commands: plannedCmds,
-            maxIterations: options.maxIterations || 5,
-            taskTimeoutMs: options.taskTimeoutMs || 300000,
+            maxIterations: options.maxIterations || 8,
+            taskTimeoutMs: options.taskTimeoutMs || 600000,
             maxIdenticalErrorRetries: options.maxIdenticalErrorRetries || 2,
             onStateChange: async (loopState, details) => {
               this._appendEvent(task, {
