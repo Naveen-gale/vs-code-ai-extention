@@ -31,6 +31,7 @@ const FORBIDDEN_FIELDS = new Set([
 
 const SECRET_TEXT_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{12,}\b/g,
+  /\bsk_test_[A-Za-z0-9_-]{8,}\b/g,
   /\bgsk_[A-Za-z0-9_-]{12,}\b/g,
   /\bAIza[0-9A-Za-z_-]{16,}\b/g,
   /\bhf_[A-Za-z0-9]{12,}\b/g,
@@ -290,17 +291,35 @@ class CheckpointManager {
     const nodes = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
     const completedSubtaskIds = nodes.filter(n => n.status === 'COMPLETED').map(n => n.id);
     const pendingSubtaskIds = nodes.filter(n => n.status !== 'COMPLETED' && n.status !== 'CANCELLED').map(n => n.id);
+    const failedSubtaskIds = nodes.filter(n => n.status === 'FAILED' || n.status === 'BLOCKED').map(n => n.id);
 
     return sanitizeValue({
       version: CHECKPOINT_VERSION,
       savedAt: new Date().toISOString(),
       taskId: task.id,
       goal: task.goal,
+      originalRequest: task.originalGoal || task.goal,
+      taskUnderstanding: task.taskUnderstanding || null,
+      currentPlan: task.plan || null,
       status: task.status,
+      activeRole: task.activeRole || null,
+      cancellationState: task.cancellationState || { cancelled: task.status === 'CANCELLED', reason: null },
       workspaceRoot: task.workspaceRoot || extras.workspaceRoot || null,
       executionGraph: graph,
       completedSubtaskIds,
+      failedSubtaskIds,
       pendingSubtaskIds,
+      relevantInvestigationFindings: task.investigationContext || task.investigationSummary || null,
+      pendingApproval: task.pendingApproval || null,
+      approvalStatus: task.approvalStatus || 'NONE',
+      testResults: task.executionSummary && task.executionSummary.testResult
+        ? task.executionSummary.testResult
+        : null,
+      verificationStatus: task.verificationSatisfied === true
+        ? 'VERIFIED'
+        : task.verificationSatisfied === false
+          ? 'NOT_VERIFIED'
+          : 'UNKNOWN',
       executedCommands: Array.isArray(task.executedCommands) ? task.executedCommands.slice(-30) : [],
       proposedEdits: Array.isArray(task.proposedEdits)
         ? task.proposedEdits.map(e => ({ filePath: e.filePath, action: e.action || 'modify', status: e.status || 'pending' }))

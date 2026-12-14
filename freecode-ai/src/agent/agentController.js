@@ -48,6 +48,7 @@ const { terminalTools } = require('./tools/terminalTools');
 const { testRunner } = require('./tools/testRunner');
 const { LOOP_STATES, planExecutionCommands, runExecutionLoop } = require('./executionLoop');
 const { PromptBuilder } = require('../chat/promptBuilder');
+const { TaskUnderstandingEngine } = require('./taskUnderstanding');
 
 const RECOVERABLE_CATEGORIES = new Set([
   'RATE_LIMIT',
@@ -214,6 +215,19 @@ class AgentController {
 
   _ensureTaskDefaults(task) {
     if (!task || typeof task !== 'object') return task;
+    if (!task.taskUnderstanding || typeof task.taskUnderstanding !== 'object') {
+      task.taskUnderstanding = TaskUnderstandingEngine.understand(task.originalGoal || task.goal || '', {
+        workspaceRoot: task.workspaceRoot || null,
+        relevantFiles: [],
+        hasWorkspace: Boolean(task.workspaceRoot)
+      });
+    }
+    if (!task.cancellationState || typeof task.cancellationState !== 'object') {
+      task.cancellationState = {
+        cancelled: task.status === AGENT_STATES.CANCELLED,
+        reason: task.status === AGENT_STATES.CANCELLED ? 'Task cancelled.' : null
+      };
+    }
     if (!task.executionSummary || typeof task.executionSummary !== 'object') {
       task.executionSummary = {};
     }
@@ -1055,6 +1069,16 @@ class AgentController {
       id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       goal: trimmedGoal,
       originalGoal: redactSecretsFromString((options.originalGoal || goal || '').trim()) || trimmedGoal,
+      taskUnderstanding: TaskUnderstandingEngine.understand(trimmedGoal, {
+        workspaceRoot: effectiveWorkspaceRoot,
+        relevantFiles: options.relevantFiles || [],
+        projectName: options.projectName || null,
+        hasWorkspace: Boolean(effectiveWorkspaceRoot)
+      }),
+      cancellationState: {
+        cancelled: false,
+        reason: null
+      },
       title: Planner.deriveTitle(trimmedGoal),
       status: AGENT_STATES.IDLE,
       pausedFromState: null,
@@ -1221,7 +1245,10 @@ class AgentController {
     if (!task.planningCompleted || !task.plan) {
       this._emitProgress(task, 'Planning implementation...', AGENT_ROLES.PLANNER, AGENT_STATES.PLANNING);
       if (!this._shouldUsePlannerLlm(task, options)) {
-        task.plan = this._buildDeterministicPlan(task, options);
+        task.plan = TaskUnderstandingEngine.augmentPlan(
+          this._buildDeterministicPlan(task, options),
+          task.taskUnderstanding
+        );
         task.executionGraph = ExecutionGraph.fromPlan(task.plan).toJSON();
         task.title = task.plan.title || task.title;
         task.planningCompleted = true;
@@ -1253,7 +1280,10 @@ class AgentController {
         }
 
         task.title = planOutcome.result.plan.title || task.title;
-        task.plan = planOutcome.result.plan;
+        task.plan = TaskUnderstandingEngine.augmentPlan(
+          planOutcome.result.plan,
+          task.taskUnderstanding
+        );
         task.executionGraph = task.plan.executionGraph || ExecutionGraph.fromPlan(task.plan).toJSON();
         task.planningCompleted = true;
 
@@ -2419,6 +2449,10 @@ class AgentController {
       terminalTools.stopTaskProcesses(task.id);
     } catch (_) {}
     task.loopState = LOOP_STATES.CANCELLED;
+    task.cancellationState = {
+      cancelled: true,
+      reason: 'Task cancelled by user.'
+    };
 
     if (this._pendingApprovalWait) {
       const resolver = this._pendingApprovalWait.resolve;

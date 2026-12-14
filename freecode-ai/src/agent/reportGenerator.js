@@ -24,6 +24,20 @@ class ReportGenerator {
     if (!task) return '';
 
     const lines = [];
+    lines.push('**Original User Request**');
+    lines.push(redactSecretsFromString(task.originalGoal || task.goal || ''));
+
+    const graph = task.executionGraph && Array.isArray(task.executionGraph.nodes)
+      ? task.executionGraph
+      : null;
+    if (graph) {
+      const completed = graph.nodes.filter(n => n.status === 'COMPLETED');
+      const incomplete = graph.nodes.filter(n => n.status !== 'COMPLETED');
+      lines.push('\n**Task Outcome**');
+      lines.push(`- Completed steps: ${completed.length}`);
+      lines.push(`- Incomplete steps: ${incomplete.length}`);
+    }
+
     const results = task.executionSummary || {};
     const modified = results.filesModified || [];
     const created = results.filesCreated || [];
