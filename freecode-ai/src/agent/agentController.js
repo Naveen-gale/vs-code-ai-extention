@@ -597,10 +597,12 @@ class AgentController {
     let lastParseError = null;
     let attempt = 0;
     let maxAttempts = options.autoFallback === false ? 1 : 3;
+    let priorityChain = [];
     if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
       try {
         const chain = await this.fallbackManager.getPriorityChain();
         if (Array.isArray(chain) && chain.length > 0) {
+          priorityChain = chain;
           maxAttempts = Math.min(Math.max(chain.length * 3, 4), 12);
         }
       } catch (_) {}
@@ -696,11 +698,16 @@ class AgentController {
         return { interrupted: true };
       }
 
+      const hasFallbackRoute =
+        (route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart' && !freeLlmSmartDowngraded) ||
+        priorityChain.some(item => item && item.id && item.id !== route.providerId && !excludedProviders.has(item.id) && !item.isCoolingDown);
+
       try {
         const result = await roleInstance.execute(roleContext, {
           providerInstance: route.providerInstance,
           model: route.model,
-          signal: this._abortController.signal
+          signal: this._abortController.signal,
+          allowParseRetry: !hasFallbackRoute
         });
 
         if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {

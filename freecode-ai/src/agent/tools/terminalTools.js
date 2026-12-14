@@ -267,11 +267,15 @@ function executeCommand(command, options = {}) {
     return Promise.reject(err);
   }
 
+  const resolvedExecutable = resolveExecutableAlias(policy.parsed.executable);
+  const parsedArgs = Array.isArray(policy.parsed.args) ? policy.parsed.args.slice() : [];
   const cwd = options.workspaceRoot ? policy.workingDirectory : (options.workingDirectory || process.cwd());
   if (!options.spawnFn && (!cwd || !fs.existsSync(cwd))) {
     const missingCwdMsg = `Working directory does not exist: ${cwd}`;
     return Promise.resolve({
       command: trimmed,
+      executable: resolvedExecutable,
+      args: parsedArgs,
       workingDirectory: cwd,
       exitCode: 1,
       stdout: '',
@@ -345,8 +349,8 @@ function executeCommand(command, options = {}) {
           env: buildEnhancedEnv()
         });
       } else {
-        const exe = resolveExecutableAlias(policy.parsed.executable);
-        const args = policy.parsed.args || [];
+        const exe = resolvedExecutable;
+        const args = parsedArgs;
         const env = buildEnhancedEnv();
         const needsWinCmdShell = process.platform === 'win32' && /^(?:npm|npx|pnpm|yarn|pytest)$/i.test(policy.parsed.baseExecutable);
         if (needsWinCmdShell) {
@@ -378,6 +382,8 @@ function executeCommand(command, options = {}) {
         const msg = redactTerminalOutput(err.message || `Command not found: ${trimmed}`);
         resolve({
           command: trimmed,
+          executable: resolvedExecutable,
+          args: parsedArgs,
           workingDirectory: cwd,
           exitCode: 127,
           stdout: '',
@@ -443,6 +449,8 @@ function executeCommand(command, options = {}) {
       const combined = redactTerminalOutput([procRecord.stdout.trim(), procRecord.stderr.trim()].filter(Boolean).join('\n'));
       resolve({
         command: trimmed,
+        executable: resolvedExecutable,
+        args: parsedArgs,
         workingDirectory: cwd,
         exitCode: 0,
         stdout: redactTerminalOutput(procRecord.stdout),
@@ -531,6 +539,8 @@ function executeCommand(command, options = {}) {
         const msg = redactTerminalOutput(err.message || `Command not found: ${trimmed}`);
         resolve({
           command: trimmed,
+          executable: resolvedExecutable,
+          args: parsedArgs,
           workingDirectory: cwd,
           exitCode: 127,
           stdout: '',
@@ -568,6 +578,8 @@ function executeCommand(command, options = {}) {
       );
       resolve({
         command: trimmed,
+        executable: resolvedExecutable,
+        args: parsedArgs,
         workingDirectory: cwd,
         exitCode: commandNotFound ? 127 : procRecord.exitCode,
         stdout: stdoutRedacted,
