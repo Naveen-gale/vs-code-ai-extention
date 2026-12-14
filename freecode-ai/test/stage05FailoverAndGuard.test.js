@@ -107,34 +107,44 @@ async function test(name, fn) {
     fs.rmSync(ws, { recursive: true, force: true });
   });
 
-  // 2. Windows terminal executable resolution
-  await test('2. Windows node and npm executables resolve and execute cleanly', async () => {
+  // 2. Windows terminal executable resolution & executable/args/stdout/stderr capture
+  await test('2. Windows node and npm executables resolve and capture executable, args, exitCode, stdout, and stderr', async () => {
     const ws = makeTempDir('laven-s5-2-');
-    const n = await executeCommand('node --version', { workspaceRoot: ws, approvalGranted: true });
+    const n = await executeCommand('node -e "console.log(\'STDOUT_OK\'); console.error(\'STDERR_OK\');"', { workspaceRoot: ws, approvalGranted: true });
     const npm = await executeCommand('npm --version', { workspaceRoot: ws, approvalGranted: true });
     assert.strictEqual(n.exitCode, 0);
+    assert(n.executable && n.executable.toLowerCase().includes('node'));
+    assert(Array.isArray(n.args) && n.args[0] === '-e');
+    assert(n.stdout.includes('STDOUT_OK'));
+    assert(n.stderr.includes('STDERR_OK'));
     assert.strictEqual(npm.exitCode, 0);
+    assert(Array.isArray(npm.args) && npm.args[0] === '--version');
     fs.rmSync(ws, { recursive: true, force: true });
   });
 
-  // 3. Natural-language instruction rejection (blocks spawn run ENOENT!)
-  await test('3. Natural-language instruction is rejected before spawn and replaced by valid test command', async () => {
+  // 3. Natural-language and ambiguous instruction rejection (blocks spawn run ENOENT!)
+  await test('3. Natural-language and ambiguous commands are rejected before spawn and replaced by valid test command', async () => {
     const ws = makeTempDir('laven-s5-3-');
     fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ name: 't', scripts: { test: 'node -v' } }), 'utf8');
-    const prose = 'Run the updated test script to verify the failover behavior.';
-    assert.strictEqual(isLikelyNaturalLanguageCommand(prose), true);
+    const ambiguousInputs = [
+      'Run the updated test script to verify the failover behavior.',
+      'Run failover test',
+      'Verify the script',
+      'node "unclosed.js'
+    ];
+    for (const bad of ambiguousInputs) {
+      const policy = evaluateCommandPolicy(bad, { workspaceRoot: ws, permissionMode: 'full_access' });
+      assert.strictEqual(policy.blocked, true, `Must block invalid/ambiguous command: ${bad}`);
+      assert.strictEqual(policy.blockCode, 'INVALID_COMMAND_SYNTAX');
+      await assert.rejects(
+        () => executeCommand(bad, { workspaceRoot: ws, approvalGranted: true }),
+        (err) => err.code === 'SECURITY_POLICY_BLOCKED' && err.blockCode === 'INVALID_COMMAND_SYNTAX'
+      );
+    }
 
-    const policy = evaluateCommandPolicy(prose, { workspaceRoot: ws, permissionMode: 'full_access' });
-    assert.strictEqual(policy.blocked, true);
-    assert.strictEqual(policy.blockCode, 'INVALID_COMMAND_SYNTAX');
-
-    await assert.rejects(
-      () => executeCommand(prose, { workspaceRoot: ws, approvalGranted: true }),
-      (err) => err.code === 'SECURITY_POLICY_BLOCKED' && err.blockCode === 'INVALID_COMMAND_SYNTAX'
-    );
-
-    const cmds = planExecutionCommands('Run the tests cleanly', {}, ws, { suggestedCommand: prose });
-    assert(!cmds.includes(prose), 'Natural-language suggestedCommand must never enter command queue');
+    assert.strictEqual(isLikelyNaturalLanguageCommand(ambiguousInputs[0]), true);
+    const cmds = planExecutionCommands('Run the tests cleanly', {}, ws, { suggestedCommand: ambiguousInputs[0] });
+    assert(!cmds.includes(ambiguousInputs[0]), 'Natural-language suggestedCommand must never enter command queue');
     assert.strictEqual(cmds[0], 'npm test');
     fs.rmSync(ws, { recursive: true, force: true });
   });
@@ -209,10 +219,15 @@ async function test(name, fn) {
 
     const res = await controller.startTask('Fix providerCheck.js and run npm test', { runTestsAfterEdit: true });
     assert.strictEqual(res.id, taskIdSeen);
+    assert.strictEqual(res.originalGoal, 'Fix providerCheck.js and run npm test');
     assert.strictEqual(res.status, AGENT_STATES.COMPLETED);
-    assert(providerTrace.some(t => t.startsWith('groq:')));
+    assert.strictEqual(new Set(providerTrace).size, providerTrace.length, 'No duplicate provider:model candidate may execute');
+    assert.strictEqual(providerTrace.filter(t => t.startsWith('groq:')).length, 1, 'INVALID_CREDENTIALS provider must not be retried');
     assert(providerTrace.some(t => t.startsWith('freellmapi:')));
     assert(providerTrace.some(t => t.startsWith('gemini:')));
+    assert(res.checkpoint && Array.isArray(res.checkpoint.providerFailures));
+    assert(res.checkpoint.providerFailures.some(f => f.providerId === 'groq' && f.category === 'AUTH_ERROR'), 'Checkpoint must record AUTH_ERROR for groq 401');
+    assert(res.checkpoint.providerFailures.some(f => f.providerId === 'freellmapi'), 'Checkpoint must record freellmapi malformed failure');
     assert(res.executionSummary.testResult && res.executionSummary.testResult.output.includes('FAILOVER_TEST_OK'));
     assert(Array.isArray(res.executionSummary.providerFailovers) && res.executionSummary.providerFailovers.length >= 2);
     fs.rmSync(ws, { recursive: true, force: true });
@@ -443,6 +458,62 @@ async function test(name, fn) {
       (err) => err.code === 'CANCELLED'
     );
     assert.strictEqual(calls, 1, 'Cancellation must abort immediately without retrying fallback providers');
+  });
+
+  // 13. Partial streaming responses are not duplicated or mixed across provider failover
+  await test('13. Partial streaming response resets cleanly and never mixes with fallback provider output', async () => {
+    const ctx = makeMemoryContext();
+    const sm = new SecretManager(ctx);
+    const ut = new UsageTracker(ctx);
+    const pm = new ProviderManager(ctx, sm);
+    await sm.storeApiKey('groq', 'gsk_stream_fail');
+    await sm.storeApiKey('gemini', 'AIza_stream_ok_123456');
+    await pm.setProviderPriority('groq', 1);
+    await pm.setProviderPriority('gemini', 2);
+
+    let buffer = '';
+    let resetCount = 0;
+    const svc = new UniversalFailoverService({
+      providerManager: pm,
+      secretManager: sm,
+      usageTracker: ut,
+      providerFactory: {
+        create(providerId, cfg) {
+          return {
+            providerId,
+            model: cfg.model,
+            async completeStream(_msgs, _c, onChunk) {
+              if (providerId === 'groq') {
+                onChunk('PARTIAL_A_', 'PARTIAL_A_');
+                const err = new Error('Mid-stream disconnect');
+                err.code = 'STREAM_INTERRUPTED';
+                throw err;
+              }
+              onChunk('CLEAN_B_', 'CLEAN_B_');
+              onChunk('FINAL', 'CLEAN_B_FINAL');
+              return { text: 'CLEAN_B_FINAL', usage: { totalTokens: 12 } };
+            }
+          };
+        }
+      }
+    });
+
+    const res = await svc.executeStream([{ role: 'user', content: 'stream failover' }], {
+      initialProvider: 'groq',
+      skipDiscovery: true,
+      onStreamReset: () => {
+        resetCount++;
+        buffer = '';
+      }
+    }, (_chunk, accumulated) => {
+      buffer = accumulated;
+    });
+
+    assert.strictEqual(resetCount, 1);
+    assert.strictEqual(res.providerId, 'gemini');
+    assert.strictEqual(res.response.text, 'CLEAN_B_FINAL');
+    assert.strictEqual(buffer, 'CLEAN_B_FINAL');
+    assert(!buffer.includes('PARTIAL_A_'), 'Partial output from failed provider must never mix into fallback stream');
   });
 
   console.log('\n================================================================');

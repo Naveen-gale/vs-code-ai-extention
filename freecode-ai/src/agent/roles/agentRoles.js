@@ -622,7 +622,10 @@ class DeveloperRole extends BaseAgentRole {
         };
       } catch (err) {
         lastError = err;
-        const canRetryParse = attempt < 2 && RETRYABLE_PATCH_CODES.has(err.code);
+        const canRetryParse =
+          attempt < 2 &&
+          RETRYABLE_PATCH_CODES.has(err.code) &&
+          !(err.code === 'RESPONSE_PARSE_ERROR' && deps.allowParseRetry === false);
         const canRetryPatchAlignment = attempt < maxDeveloperAttempts && PATCH_ALIGNMENT_CODES.has(err.code);
         if ((canRetryParse || canRetryPatchAlignment) && !(deps.signal && deps.signal.aborted)) {
           let freshContextSnippet = '';
