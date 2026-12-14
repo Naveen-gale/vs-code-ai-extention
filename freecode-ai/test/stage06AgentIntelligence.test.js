@@ -32,13 +32,14 @@ Module.prototype.require = function (id) {
 
 const { classifyIntent, IntentRoute } = require('../src/agent/intentRouter');
 const { TaskUnderstandingEngine } = require('../src/agent/taskUnderstanding');
-const { TaskCompletionEngine } = require('../src/agent/taskCompletionEngine');
+const { TaskCompletionEngine, isGeneratedPatchErrorRecoverable } = require('../src/agent/taskCompletionEngine');
 const { ExecutionGraph, SUBTASK_STATUS } = require('../src/agent/executionGraph');
 const { WorkspaceContextManager } = require('../src/agent/workspaceContextManager');
 const { CheckpointManager, TaskPersistence } = require('../src/agent/taskPersistence');
 const { ReportGenerator } = require('../src/agent/reportGenerator');
 const { preparePatchSet } = require('../src/agent/tools/editTools');
 const { PermissionManager, TerminalPermissionMode } = require('../src/agent/permissionManager');
+const { ChatProvider } = require('../src/ui/chatProvider');
 
 let passed = 0;
 let failed = 0;
@@ -188,6 +189,12 @@ function tempWorkspace() {
     assert.strictEqual(retry.retried, true);
   });
 
+  await test('13a. Model-generated syntax-invalid patches can fail over; workspace faults cannot', async () => {
+    assert.strictEqual(isGeneratedPatchErrorRecoverable({ stage: 'patch_generation', code: 'SYNTAX_VALIDATION_FAILED' }), true);
+    assert.strictEqual(isGeneratedPatchErrorRecoverable({ stage: 'patch_generation', code: 'FILE_NOT_FOUND' }), false);
+    assert.strictEqual(isGeneratedPatchErrorRecoverable({ stage: 'file_modification', code: 'APPROVAL_REQUIRED' }), false);
+  });
+
   await test('14. Successful subtasks are not repeated', async () => {
     const graph = ExecutionGraph.fromPlan({ steps: [{ id: 'test', title: 'Run tests' }] });
     graph.markCompleted('test', 'Passed');
@@ -229,6 +236,42 @@ function tempWorkspace() {
     task.executionSummary.providerFailovers.push({ fromProvider: 'groq', toProvider: 'gemini' });
     assert.strictEqual(task.id, 'task_failover');
     assert.strictEqual(task.executionSummary.providerFailovers.length, 1);
+  });
+
+  await test('18a. Provider switches are shown as live in-chat status notices', async () => {
+    let onChange;
+    const sent = [];
+    const controller = {
+      onDidChange(listener) {
+        onChange = listener;
+        return { dispose() {} };
+      }
+    };
+    const provider = new ChatProvider({
+      extensionUri: { fsPath: process.cwd() },
+      chatController: null,
+      agentController: controller,
+      secretManager: null,
+      usageTracker: null,
+      providerManager: null
+    });
+    provider.getHtml = () => '';
+    provider.attachWebview({
+      webview: {
+        postMessage(message) { sent.push(message); },
+        onDidReceiveMessage() {}
+      }
+    });
+    onChange({
+      type: 'taskEvent',
+      task: { id: 'task_live_switch' },
+      event: {
+        eventType: 'provider_retry',
+        message: 'Provider A failed (RATE_LIMIT). Switching to Provider B.'
+      }
+    });
+    assert(sent.some(message => message.type === 'status' && message.message.includes('Provider B')));
+    assert(sent.some(message => message.type === 'providerSwitchNotice' && message.taskId === 'task_live_switch'));
   });
 
   await test('19. Non-idempotent commands are not replayed', async () => {

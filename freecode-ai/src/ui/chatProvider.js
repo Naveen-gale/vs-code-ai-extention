@@ -80,6 +80,24 @@ class ChatProvider {
             isAgent: true,
             message: `Running: ${payload.command}`
           });
+        } else if (
+          payload.type === 'taskEvent' &&
+          payload.event &&
+          ['provider_retry', 'fallback'].includes(payload.event.eventType) &&
+          /\b(?:switching to|switched to)\b/i.test(payload.event.message || '')
+        ) {
+          const notice = `${payload.event.message} Continuing the same task...`;
+          this.postMessage({
+            type: 'status',
+            status: 'thinking',
+            isAgent: true,
+            message: notice
+          });
+          this.postMessage({
+            type: 'providerSwitchNotice',
+            message: notice,
+            taskId: payload.task && payload.task.id
+          });
         }
       });
     }

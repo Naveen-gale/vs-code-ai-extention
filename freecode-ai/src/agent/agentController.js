@@ -49,6 +49,7 @@ const { testRunner } = require('./tools/testRunner');
 const { LOOP_STATES, planExecutionCommands, runExecutionLoop } = require('./executionLoop');
 const { PromptBuilder } = require('../chat/promptBuilder');
 const { TaskUnderstandingEngine } = require('./taskUnderstanding');
+const { isGeneratedPatchErrorRecoverable } = require('./taskCompletionEngine');
 
 const RECOVERABLE_CATEGORIES = new Set([
   'RATE_LIMIT',
@@ -754,6 +755,7 @@ class AgentController {
           err.code === 'AMBIGUOUS_EXPECTED_TEXT' ||
           err.code === 'FILE_NOT_FOUND' ||
           err.code === 'PATH_OUTSIDE_WORKSPACE';
+        const isGeneratedPatchResponseError = isGeneratedPatchErrorRecoverable(err);
 
         const isResponseParseError =
           err.stage === 'response_parsing' ||
@@ -765,7 +767,7 @@ class AgentController {
           err.code === 'INVALID_RESPONSE' ||
           err.code === 'STREAM_INTERRUPTED';
 
-        if (isPatchGenError && !isResponseParseError) {
+        if (isPatchGenError && !isResponseParseError && !isGeneratedPatchResponseError) {
           if (err.usage) {
             this._recordTaskUsageSuccess(task, route.providerId, err.usage);
           }
@@ -804,6 +806,13 @@ class AgentController {
           classification = await this.usageTracker.recordFailure(route.providerId, route.model, err, err.headers || null);
         } else {
           classification = failoverSvc.classify(err, err.headers || null);
+        }
+        if (isGeneratedPatchResponseError) {
+          classification = {
+            ...classification,
+            category: 'INVALID_RESPONSE',
+            message: err.message
+          };
         }
         if (this.providerManager && ['INVALID_API_KEY', 'PERMISSION_DENIED', 'NETWORK_ERROR', 'SERVER_ERROR'].includes(classification.category)) {
           this.providerManager.setConnectionState(route.providerId, 'error');
@@ -846,7 +855,9 @@ class AgentController {
         const providerAttemptCount = (sameProviderAttempts.get(route.providerId) || 0) + 1;
         sameProviderAttempts.set(route.providerId, providerAttemptCount);
 
-        const policy = getRecoveryPolicy(classification.category);
+        const policy = isGeneratedPatchResponseError
+          ? { ...getRecoveryPolicy(classification.category), excludeProvider: true }
+          : getRecoveryPolicy(classification.category);
         const sameProviderAlternative = providerAttemptCount < maxSameProviderModels
           ? getDefaultModels(route.providerId).find(model => model && model.id && !excludedModels.has(model.id) && !excludedModels.has(`${route.providerId}:${model.id}`))
           : null;
@@ -914,10 +925,6 @@ class AgentController {
             });
             continue;
           }
-        }
-
-        if (classification.category === 'RATE_LIMIT' && this.quotaManager && typeof this.quotaManager.notifyRateLimitAndPromptSwitch === 'function') {
-          this.quotaManager.notifyRateLimitAndPromptSwitch(route.providerId, classification).catch(() => {});
         }
 
         if (err.code === 'RESPONSE_PARSE_ERROR' || err.code === 'EMPTY_PLAN_RESPONSE') {

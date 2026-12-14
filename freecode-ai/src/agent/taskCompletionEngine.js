@@ -2,6 +2,25 @@
 
 const { ExecutionGraph, SUBTASK_STATUS } = require('./executionGraph');
 
+const GENERATED_PATCH_ERROR_CODES = new Set([
+  'SYNTAX_VALIDATION_FAILED',
+  'UNRELATED_CODE_REMOVED',
+  'UNNECESSARY_FULL_REWRITE',
+  'PATCH_VALIDATION_FAILED',
+  'INVALID_PATCH_JSON',
+  'RESPONSE_PARSE_ERROR',
+  'MALFORMED_RESPONSE',
+  'INVALID_RESPONSE'
+]);
+
+function isGeneratedPatchErrorRecoverable(error) {
+  return Boolean(
+    error &&
+    (error.stage === 'patch_generation' || GENERATED_PATCH_ERROR_CODES.has(error.code)) &&
+    GENERATED_PATCH_ERROR_CODES.has(error.code)
+  );
+}
+
 class TaskCompletionEngine {
   constructor(options = {}) {
     this.maxAttempts = Number.isInteger(options.maxAttempts) ? options.maxAttempts : 2;
@@ -58,4 +77,4 @@ class TaskCompletionEngine {
   }
 }
 
-module.exports = { TaskCompletionEngine };
+module.exports = { TaskCompletionEngine, isGeneratedPatchErrorRecoverable };

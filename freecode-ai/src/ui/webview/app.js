@@ -2113,6 +2113,10 @@
         }
         break;
 
+      case 'providerSwitchNotice':
+        showGlobalAlert(msg.message || 'Laven switched providers and is continuing the task.', 'info');
+        break;
+
       case 'connectionResult':
         if (manageModal.style.display === 'flex') {
           showModalAlert(msg.message, msg.success ? 'success' : 'error');
