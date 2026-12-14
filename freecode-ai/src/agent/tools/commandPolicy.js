@@ -149,6 +149,63 @@ function hasUnquotedShellMeta(command) {
   return false;
 }
 
+function hasUnclosedQuote(command) {
+  let quote = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === '\\' && quote !== "'" && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === "'")) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+  }
+  return quote !== null;
+}
+
+const KNOWN_EXECUTABLES = new Set([
+  'node', 'npm', 'npx', 'pnpm', 'yarn', 'python', 'python3', 'py', 'pip', 'pip3',
+  'pytest', 'git', 'ls', 'dir', 'cat', 'type', 'pwd', 'echo', 'where', 'where.exe',
+  'which', 'get-command', 'set-location', 'cd', 'mkdir', 'cp', 'mv', 'copy', 'move',
+  'ren', 'rm', 'rmdir', 'del', 'touch', 'eslint', 'tsc', 'jest', 'vitest', 'mocha',
+  'vite', 'webpack', 'curl', 'wget', 'iwr', 'ssh', 'scp', 'docker', 'cmd', 'powershell',
+  'pwsh', 'uvicorn', 'gunicorn', 'flask', 'django-admin', 'make'
+]);
+
+const PROSE_START_VERBS_RX = /^(?:run|verify|check|inspect|update|create|fix|ensure|confirm|execute|analyze|debug|explain|please|first|next|then|validate)\b/i;
+const PROSE_STOPWORDS_RX = /\b(?:the|a|an|this|that|these|those|my|our|your|their|to|for|with|and|or|verify|behavior|behaviour|updated|following|ensure|script|failover)\b/gi;
+
+function isLikelyNaturalLanguageCommand(rawCommand, parsed = null) {
+  const trimmed = String(rawCommand || '').trim();
+  if (!trimmed) return true;
+  const info = parsed || parseCommand(trimmed, null);
+  const tokens = info.tokens || [];
+  const exe = (info.baseExecutable || '').toLowerCase();
+  if (!exe) return true;
+
+  // Reject clear or ambiguous natural-language sentences (e.g., "Run the updated test script..." or "Verify the script")
+  if (!KNOWN_EXECUTABLES.has(exe) && !/[./\\]/.test(info.executable || '')) {
+    const proseMatches = trimmed.match(PROSE_STOPWORDS_RX) || [];
+    if (PROSE_START_VERBS_RX.test(exe) && (tokens.length >= 2 || proseMatches.length >= 1 || /\.$/.test(trimmed))) {
+      return true;
+    }
+    if (tokens.length >= 5 && proseMatches.length >= 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidExecutableCommand(rawCommand, workspaceRoot = null) {
+  const trimmed = String(rawCommand || '').trim();
+  if (!trimmed) return false;
+  const parsed = parseCommand(trimmed, workspaceRoot);
+  return !isLikelyNaturalLanguageCommand(trimmed, parsed);
+}
+
 function parseCommand(rawCommand, workspaceRoot = null) {
   const trimmed = String(rawCommand || '').trim();
   let effectiveCommand = trimmed;
@@ -173,6 +230,7 @@ function parseCommand(rawCommand, workspaceRoot = null) {
     hasUnsafeShellSyntax = true;
   }
 
+  const hasOpenQuoteFlag = hasUnclosedQuote(effectiveCommand);
   const tokens = tokenizeCommand(effectiveCommand);
   const executable = (tokens[0] || '').toLowerCase();
   const args = tokens.slice(1);
@@ -206,6 +264,7 @@ function parseCommand(rawCommand, workspaceRoot = null) {
     baseExecutable: path.basename(executable).replace(/\.(?:exe|cmd|bat)$/i, ''),
     args,
     tokens,
+    hasUnclosedQuote: hasOpenQuoteFlag,
     hasUnsafeShellSyntax,
     pathEscapeReason
   };
@@ -311,6 +370,16 @@ function evaluateCommandPolicy(command, options = {}) {
     : { valid: true, cwd: process.cwd(), reason: null };
 
   const classification = classifyCommand(parsed);
+  if (parsed.hasUnclosedQuote || isLikelyNaturalLanguageCommand(command, parsed)) {
+    classification.riskCodes.push('INVALID_COMMAND_SYNTAX');
+    classification.warnings.push(
+      parsed.hasUnclosedQuote
+        ? 'Refused to execute ambiguous command with unclosed quotes.'
+        : 'Refused to execute a natural-language instruction as a shell command. Specify a valid executable command (for example `npm test` or `node path/to/test.js`).'
+    );
+    classification.isDestructive = true;
+    classification.severity = 'high';
+  }
   if (!cwdCheck.valid) {
     classification.riskCodes.push('UNAUTHORIZED_CWD');
     classification.warnings.push(cwdCheck.reason);
@@ -320,8 +389,8 @@ function evaluateCommandPolicy(command, options = {}) {
 
   const isLongRunning = LONG_RUNNING_SERVER_RX.test(parsed.effectiveCommand);
 
-  // Hard security blocks: path traversal, unauthorized cwd, shell injection, untrusted remote scripts
-  const hardBlockedCodes = new Set(['PATH_TRAVERSAL', 'UNAUTHORIZED_CWD', 'SHELL_INJECTION_RISK', 'UNTRUSTED_REMOTE_SCRIPT']);
+  // Hard security blocks: invalid prose syntax, path traversal, unauthorized cwd, shell injection, untrusted remote scripts
+  const hardBlockedCodes = new Set(['INVALID_COMMAND_SYNTAX', 'PATH_TRAVERSAL', 'UNAUTHORIZED_CWD', 'SHELL_INJECTION_RISK', 'UNTRUSTED_REMOTE_SCRIPT']);
   const blockedCode = classification.riskCodes.find(c => hardBlockedCodes.has(c));
   if (blockedCode) {
     return {
@@ -413,6 +482,8 @@ module.exports = {
   tokenizeCommand,
   classifyCommand,
   evaluateCommandPolicy,
+  isLikelyNaturalLanguageCommand,
+  isValidExecutableCommand,
   resolveWorkingDirectory,
   isWithinDirectory,
   redactTerminalOutput,

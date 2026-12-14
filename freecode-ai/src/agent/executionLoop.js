@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { analyzeCommandFailure } = require('./tools/errorAnalyzer');
 const { fileTools } = require('./tools/fileTools');
+const { isValidExecutableCommand } = require('./tools/commandPolicy');
 const { testRunner } = require('./tools/testRunner');
 
 const LOOP_STATES = Object.freeze({
@@ -187,9 +188,14 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
     }
   }
 
-  // Fallback to suggestedCommand from Planner/Developer if still empty
-  if (commands.length === 0 && options.suggestedCommand) {
+  // Fallback to suggestedCommand from Planner/Developer ONLY if it is a valid executable command (never English prose)
+  if (commands.length === 0 && options.suggestedCommand && isValidExecutableCommand(options.suggestedCommand, workspaceRoot)) {
     pushUnique(options.suggestedCommand);
+  } else if (commands.length === 0 && wantsStartOrRun) {
+    const fallbackDetected = testRunner.detectTestCommand(projectDir || workspaceRoot);
+    if (fallbackDetected && fallbackDetected.command) {
+      pushUnique(cdPrefix && !fallbackDetected.command.startsWith('cd ') ? `${cdPrefix}${fallbackDetected.command}` : fallbackDetected.command);
+    }
   }
 
   return commands;

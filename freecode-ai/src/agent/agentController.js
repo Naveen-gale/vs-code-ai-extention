@@ -43,6 +43,7 @@ const { RecoveryEngine } = require('./recoveryEngine');
 const { VerificationEngine } = require('./verificationEngine');
 const { ReportGenerator } = require('./reportGenerator');
 const { fileTools } = require('./tools/fileTools');
+const { isValidExecutableCommand } = require('./tools/commandPolicy');
 const { terminalTools } = require('./tools/terminalTools');
 const { testRunner } = require('./tools/testRunner');
 const { LOOP_STATES, planExecutionCommands, runExecutionLoop } = require('./executionLoop');
@@ -466,7 +467,14 @@ class AgentController {
         model: routedModel
       });
       if (routeResult) {
-        routedModel = routeResult.model || routedModel;
+        if (routeResult.model && !excludedModels.has(routeResult.model) && !excludedModels.has(`${candidateId}:${routeResult.model}`)) {
+          routedModel = routeResult.model;
+        } else if (candidateId === PROVIDERS.FREELLMAPI && routeResult.model === 'auto:smart' && !excludedModels.has('auto') && !excludedModels.has(`${candidateId}:auto`)) {
+          routedModel = 'auto';
+        } else if (!routedModel) {
+          const alt = getDefaultModels(candidateId).find(m => m && m.id && !excludedModels.has(m.id) && !excludedModels.has(`${candidateId}:${m.id}`));
+          if (alt) routedModel = alt.id;
+        }
         routingMode = routeResult.mode || routingMode;
       }
     }
@@ -581,16 +589,20 @@ class AgentController {
 
     const excludedProviders = new Set(taskExcludedProviders);
     const excludedModels = new Set(taskExcludedModels);
+    const sameProviderAttempts = new Map();
+    const maxSameProviderModels = Number.isFinite(options.maxSameProviderModels) ? options.maxSameProviderModels : 2;
     const attemptFailures = [];
     let freeLlmSmartDowngraded = false;
     let lastProviderId = null;
     let lastParseError = null;
     let attempt = 0;
     let maxAttempts = options.autoFallback === false ? 1 : 3;
+    let priorityChain = [];
     if (options.autoFallback !== false && this.fallbackManager && typeof this.fallbackManager.getPriorityChain === 'function') {
       try {
         const chain = await this.fallbackManager.getPriorityChain();
         if (Array.isArray(chain) && chain.length > 0) {
+          priorityChain = chain;
           maxAttempts = Math.min(Math.max(chain.length * 3, 4), 12);
         }
       } catch (_) {}
@@ -626,7 +638,7 @@ class AgentController {
           excludedProviders,
           excludedModels
         });
-        if (freeLlmSmartDowngraded && route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart') {
+        if (freeLlmSmartDowngraded && route.providerId === PROVIDERS.FREELLMAPI && (!route.model || route.model === 'auto:smart')) {
           route.model = 'auto';
           if (route.providerInstance) route.providerInstance.model = 'auto';
         }
@@ -686,11 +698,16 @@ class AgentController {
         return { interrupted: true };
       }
 
+      const hasFallbackRoute =
+        (route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart' && !freeLlmSmartDowngraded) ||
+        priorityChain.some(item => item && item.id && item.id !== route.providerId && !excludedProviders.has(item.id) && !item.isCoolingDown);
+
       try {
         const result = await roleInstance.execute(roleContext, {
           providerInstance: route.providerInstance,
           model: route.model,
-          signal: this._abortController.signal
+          signal: this._abortController.signal,
+          allowParseRetry: !hasFallbackRoute
         });
 
         if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
@@ -812,10 +829,13 @@ class AgentController {
         excludedModels.add(route.model);
         excludedModels.add(`${route.providerId}:${route.model}`);
         taskExcludedModels.add(`${route.providerId}:${route.model}`);
+        const providerAttemptCount = (sameProviderAttempts.get(route.providerId) || 0) + 1;
+        sameProviderAttempts.set(route.providerId, providerAttemptCount);
 
         const policy = getRecoveryPolicy(classification.category);
-        const sameProviderAlternative = getDefaultModels(route.providerId)
-          .find(model => model && model.id && !excludedModels.has(model.id) && !excludedModels.has(`${route.providerId}:${model.id}`));
+        const sameProviderAlternative = providerAttemptCount < maxSameProviderModels
+          ? getDefaultModels(route.providerId).find(model => model && model.id && !excludedModels.has(model.id) && !excludedModels.has(`${route.providerId}:${model.id}`))
+          : null;
 
         if (policy.excludeProvider || !sameProviderAlternative) {
           excludedProviders.add(route.providerId);
@@ -1414,7 +1434,9 @@ class AgentController {
     let lastFailureOutput = null;
     let devFindings = [];
     let latestPatchSet = null;
-    let suggestedCommand = task.plan.suggestedCommand || null;
+    let suggestedCommand = (task.plan.suggestedCommand && isValidExecutableCommand(task.plan.suggestedCommand, workspaceRoot))
+      ? task.plan.suggestedCommand
+      : null;
     let appliedVerification = false;
     const terminalEnabled = Boolean(
       this.toolRegistry &&
@@ -1677,7 +1699,7 @@ class AgentController {
         devFindings.push(...devData.findings);
         task.executionSummary.changesSummary.push(...devData.findings);
       }
-      if (devData.suggestedCommand) {
+      if (devData.suggestedCommand && isValidExecutableCommand(devData.suggestedCommand, workspaceRoot)) {
         suggestedCommand = devData.suggestedCommand;
       }
 
@@ -2015,13 +2037,22 @@ class AgentController {
             return await this._saveAndBroadcast(task);
           }
           if (postRunDevStatus.applied && plannedCmds.length > 0) {
-            const reverify = await runApprovalGatedCommand(plannedCmds[plannedCmds.length - 1]);
-            if (reverify && reverify.interrupted) {
-              return await this._saveAndBroadcast(task);
-            }
-            if (reverify) {
-              testResult = reverify;
-              task.executionSummary.testResult = reverify;
+            const lastCmd = String(plannedCmds[plannedCmds.length - 1] || '');
+            const shouldReverify =
+              !testResult ||
+              !testResult.executed ||
+              !testResult.passed ||
+              task.executionSummary.filesModified.length > 0 ||
+              task.executionSummary.filesCreated.some((f) => f && lastCmd.includes(path.basename(f)));
+            if (shouldReverify) {
+              const reverify = await runApprovalGatedCommand(lastCmd);
+              if (reverify && reverify.interrupted) {
+                return await this._saveAndBroadcast(task);
+              }
+              if (reverify) {
+                testResult = reverify;
+                task.executionSummary.testResult = reverify;
+              }
             }
           }
         }
