@@ -23,6 +23,26 @@ const GENERATED_DIRS = new Set([
 ]);
 const BINARY_OR_UNEXPECTED_EXT = /\.(?:png|jpe?g|gif|ico|webp|woff2?|ttf|otf|eot|pdf|zip|gz|tar|7z|rar|vsix|exe|dll|so|dylib|bin|class|jar|war|pyc|mp4|mp3|wav|sqlite|db)$/i;
 
+function validateObjectiveFileScope(normalizedPath, options = {}) {
+  const goal = String(options.goal || '');
+  if (!goal) return;
+
+  const isBackendOrProviderTask = /\b(?:provider|failover|fallback|gemini|groq|freellmapi|mistral|openrouter|cohere|ollama|openai|deepseek|huggingface|nvidia|cloudflare|api\s*key|terminal|spawn|command\s*policy|router)\b/i.test(goal);
+  const mentionsFrontendOrTheme = /\b(?:frontend|react|vite|ui|theme|usetheme|hook|hooks|component|navbar|sidebar|css|html|dashboard|page|pages|jsx|tsx)\b/i.test(goal);
+  if (isBackendOrProviderTask && !mentionsFrontendOrTheme) {
+    const isFrontendOrThemeTarget = /^(?:frontend|client|web)\//i.test(normalizedPath) ||
+      /(?:^|\/)(?:useTheme|Sidebar|Navbar|DashboardLayout|StatCard|ProjectCard|ActivityFeed)\.[a-z]+$/i.test(normalizedPath) ||
+      /\.(?:css|scss|html)$/i.test(normalizedPath);
+    if (isFrontendOrThemeTarget) {
+      const err = new Error(`Rejected unrelated file modification "${normalizedPath}" for a provider/failover/terminal task.`);
+      err.code = 'UNRELATED_FILE_TARGET';
+      err.stage = 'patch_generation';
+      err.filePath = normalizedPath;
+      throw err;
+    }
+  }
+}
+
 function sha256(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 }
@@ -265,6 +285,7 @@ function preparePatchSet(proposedChanges, options = {}) {
     }
     const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, change.filePath);
     const normalized = relPath.replace(/\\/g, '/');
+    validateObjectiveFileScope(normalized, options);
     if (seenPaths.has(normalized)) {
       const err = new Error(`Duplicate patch operation for "${normalized}".`);
       err.code = 'DUPLICATE_PATCH_OPERATION';
@@ -550,5 +571,6 @@ module.exports = {
   editTools,
   buildUnifiedDiff,
   preparePatchSet,
-  applyApprovedPatchSet
+  applyApprovedPatchSet,
+  validateObjectiveFileScope
 };
