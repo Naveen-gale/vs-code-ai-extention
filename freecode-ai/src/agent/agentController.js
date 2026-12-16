@@ -291,9 +291,38 @@ class AgentController {
     if (!workspaceRoot) return null;
     const key = path.resolve(workspaceRoot);
     if (!this._contextManagers.has(key)) {
-      this._contextManagers.set(key, new WorkspaceContextManager(key));
+      const storageDir = this.context && this.context.globalStorageUri && this.context.globalStorageUri.fsPath
+        ? this.context.globalStorageUri.fsPath
+        : null;
+      const cacheFile = storageDir
+        ? path.join(storageDir, `project-index-${Buffer.from(key).toString('hex').slice(0, 16)}.json`)
+        : null;
+      this._contextManagers.set(key, new WorkspaceContextManager(key, { cacheFile }));
     }
     return this._contextManagers.get(key);
+  }
+
+  getProjectUnderstandingEngine(workspaceRoot) {
+    const cm = this.getWorkspaceContextManager(workspaceRoot);
+    return cm ? cm.getUnderstandingEngine() : null;
+  }
+
+  invalidateWorkspaceFile(filePath) {
+    if (!filePath) return;
+    for (const cm of this._contextManagers.values()) {
+      cm.invalidateFile(filePath);
+    }
+  }
+
+  handleWorkspaceFileEvents(events = {}) {
+    for (const cm of this._contextManagers.values()) {
+      for (const p of events.changed || []) cm.invalidateFile(p);
+      for (const p of events.created || []) cm.invalidateFile(p);
+      for (const p of events.deleted || []) cm.onFileDeleted(p);
+      for (const pair of events.renamed || []) {
+        if (pair) cm.onFileRenamed(pair.oldPath, pair.newPath);
+      }
+    }
   }
 
   _emitProgress(task, statusMessage, role = null, stage = null) {
@@ -707,7 +736,8 @@ class AgentController {
           providerInstance: route.providerInstance,
           model: route.model,
           signal: this._abortController.signal,
-          allowParseRetry: !hasFallbackRoute
+          allowParseRetry: !hasFallbackRoute,
+          projectEngine: options.projectEngine || null
         });
 
         if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
@@ -1325,17 +1355,19 @@ class AgentController {
         };
       } else {
       const investigator = this.roleRegistry.get(AGENT_ROLES.INVESTIGATOR);
+      const projectEngine = contextManager ? contextManager.getUnderstandingEngine() : null;
       const investigationContext = {
         goal: task.goal,
         plan: task.plan,
-        workspaceRoot
+        workspaceRoot,
+        workspaceRoots: options.workspaceRoots || (workspaceRoot ? [workspaceRoot] : [])
       };
       if (investigationOnly && workspaceRoot) {
         const outcome = await this._invokeRoleWithProvider(
           task,
           investigator,
           investigationContext,
-          options
+          { ...options, projectEngine }
         );
         if (outcome.interrupted) {
           return await this._saveAndBroadcast(task);
@@ -1343,6 +1375,7 @@ class AgentController {
         investigation = outcome.result;
       } else {
         investigation = await investigator.execute(investigationContext, {
+          projectEngine,
           signal: this._abortController && this._abortController.signal
         });
       }
@@ -1384,8 +1417,10 @@ class AgentController {
         summary: task.investigationSummary,
         inspectedFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
         relevantFiles: investigation.files || [],
-        searchHits: (investigation.searchHits || []).slice(0, 30)
+        searchHits: (investigation.searchHits || []).slice(0, 30),
+        projectUnderstanding: investigation.projectUnderstanding ? investigation.projectUnderstanding.analysisSummary : null
       };
+      task.executionSummary.projectUnderstanding = investigation.projectUnderstanding || null;
       task.executionSummary.inspectedFiles = (investigation.inspectedFiles || []).map(f => f.filePath);
       task.executionSummary.searchHits = (investigation.searchHits || []).slice(0, 30);
     }
@@ -1397,8 +1432,10 @@ class AgentController {
         summary: investigation.summary || '',
         inspectedFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
         relevantFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
-        searchHits: (investigation.searchHits || []).slice(0, 30)
+        searchHits: (investigation.searchHits || []).slice(0, 30),
+        projectUnderstanding: investigation.projectUnderstanding ? investigation.projectUnderstanding.analysisSummary : null
       };
+      task.executionSummary.projectUnderstanding = investigation.projectUnderstanding || null;
       task.executionCompleted = false;
       task.verificationSatisfied = false;
       task.executionSummary.summary = investigation.summary || (

@@ -58,6 +58,7 @@ function activate(context) {
             context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
                 if (event.document && event.document.uri && event.document.uri.fsPath) {
                     fileTools.invalidateWorkspaceCache(event.document.uri.fsPath);
+                    agentController.invalidateWorkspaceFile(event.document.uri.fsPath);
                 }
             }));
         }
@@ -65,13 +66,36 @@ function activate(context) {
             context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((document) => {
                 if (document.uri && document.uri.fsPath) {
                     fileTools.invalidateWorkspaceCache(document.uri.fsPath);
+                    agentController.invalidateWorkspaceFile(document.uri.fsPath);
                 }
             }));
         }
-        for (const eventName of ["onDidCreateFiles", "onDidDeleteFiles", "onDidRenameFiles"]) {
-            if (vscode.workspace && typeof vscode.workspace[eventName] === "function") {
-                context.subscriptions.push(vscode.workspace[eventName](() => fileTools.invalidateWorkspaceCache()));
-            }
+        if (vscode.workspace && typeof vscode.workspace.onDidCreateFiles === "function") {
+            context.subscriptions.push(vscode.workspace.onDidCreateFiles((event) => {
+                fileTools.invalidateWorkspaceCache();
+                agentController.handleWorkspaceFileEvents({
+                    created: (event && event.files || []).map(f => f && f.fsPath).filter(Boolean)
+                });
+            }));
+        }
+        if (vscode.workspace && typeof vscode.workspace.onDidDeleteFiles === "function") {
+            context.subscriptions.push(vscode.workspace.onDidDeleteFiles((event) => {
+                fileTools.invalidateWorkspaceCache();
+                agentController.handleWorkspaceFileEvents({
+                    deleted: (event && event.files || []).map(f => f && f.fsPath).filter(Boolean)
+                });
+            }));
+        }
+        if (vscode.workspace && typeof vscode.workspace.onDidRenameFiles === "function") {
+            context.subscriptions.push(vscode.workspace.onDidRenameFiles((event) => {
+                fileTools.invalidateWorkspaceCache();
+                agentController.handleWorkspaceFileEvents({
+                    renamed: (event && event.files || []).map(f => ({
+                        oldPath: f && f.oldUri && f.oldUri.fsPath,
+                        newPath: f && f.newUri && f.newUri.fsPath
+                    }))
+                });
+            }));
         }
         const agentController = new AgentController({
             providerManager,
