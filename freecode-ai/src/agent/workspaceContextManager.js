@@ -21,6 +21,7 @@ const {
   IGNORED_DIRS,
   BINARY_EXT_RX
 } = require('./tools/fileTools');
+const { ProjectUnderstandingEngine } = require('./understanding/projectUnderstandingEngine');
 
 const DEFAULT_MAX_INDEX_FILES = 1500;
 const MAX_PARSE_BYTES = 96 * 1024;
@@ -174,6 +175,27 @@ class WorkspaceContextManager {
     this._requirementsText = '';
     this._lastIndexedAt = 0;
     this._dirtyFiles = new Set();
+    this._understandingEngine = null;
+    this._understandingOptions = {
+      cacheFile: options.cacheFile || null
+    };
+  }
+
+  getUnderstandingEngine() {
+    if (!this._understandingEngine) {
+      this._understandingEngine = new ProjectUnderstandingEngine(this.workspaceRoot, this._understandingOptions);
+    }
+    return this._understandingEngine;
+  }
+
+  getProjectUnderstanding(options = {}) {
+    if (!this.workspaceRoot) return null;
+    return this.getUnderstandingEngine().ensureAnalyzed(options);
+  }
+
+  answerProjectQuestion(question, options = {}) {
+    if (!this.workspaceRoot) return null;
+    return this.getUnderstandingEngine().answerQuestion(question, options);
   }
 
   /**
@@ -182,6 +204,9 @@ class WorkspaceContextManager {
    */
   invalidateFile(filePath) {
     if (!filePath || !this.workspaceRoot) return;
+    if (this._understandingEngine) {
+      this._understandingEngine.invalidateFile(filePath);
+    }
     try {
       const safe = resolveSafeWorkspacePath(this.workspaceRoot, filePath);
       this._dirtyFiles.add(safe.relPath);
@@ -191,6 +216,22 @@ class WorkspaceContextManager {
       this._dirtyFiles.add(normalized);
       invalidateWorkspaceCache(path.resolve(this.workspaceRoot, filePath));
     }
+  }
+
+  onFileDeleted(filePath) {
+    if (!filePath || !this.workspaceRoot) return;
+    if (this._understandingEngine) {
+      this._understandingEngine.onFileDeleted(filePath);
+    }
+    this.invalidateFile(filePath);
+  }
+
+  onFileRenamed(oldPath, newPath) {
+    if (this._understandingEngine) {
+      this._understandingEngine.onFileRenamed(oldPath, newPath);
+    }
+    if (oldPath) this.invalidateFile(oldPath);
+    if (newPath) this.invalidateFile(newPath);
   }
 
   /**

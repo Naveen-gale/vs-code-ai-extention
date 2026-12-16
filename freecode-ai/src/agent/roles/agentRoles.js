@@ -17,6 +17,7 @@ const { editTools } = require('../tools/editTools');
 const { testRunner } = require('../tools/testRunner');
 const { ReportGenerator } = require('../reportGenerator');
 const { redactWorkspaceContent } = require('../tools/fileTools');
+const { ProjectUnderstandingEngine } = require('../understanding/projectUnderstandingEngine');
 
 const INVESTIGATOR_SYSTEM_PROMPT = `You are Laven's read-only Workspace Investigator.
 Explain the user's project or investigate the requested issue using ONLY the supplied workspace listing, metadata, search matches, and file contents.
@@ -341,6 +342,28 @@ class InvestigatorRole extends BaseAgentRole {
       }
     }
 
+    let projectUnderstanding = null;
+    try {
+      const roots = Array.isArray(taskContext.workspaceRoots) && taskContext.workspaceRoots.length > 0
+        ? taskContext.workspaceRoots
+        : workspaceRoot;
+      const engine = deps.projectEngine || new ProjectUnderstandingEngine(roots);
+      projectUnderstanding = engine.answerQuestion(taskContext.goal || '', {
+        signal: deps.signal,
+        maxFiles: 6,
+        maxContextChars: 4500
+      });
+      if (projectUnderstanding && Array.isArray(projectUnderstanding.relevantFiles)) {
+        for (const rf of projectUnderstanding.relevantFiles) {
+          addCandidate(rf.filePath, 65);
+        }
+      }
+    } catch (puErr) {
+      if (puErr && (puErr.name === 'AbortError' || puErr.code === 'DISCOVERY_CANCELLED' || puErr.code === 'ANALYSIS_CANCELLED')) {
+        throw puErr;
+      }
+    }
+
     const testDiscovery = testRunner.detectTestCommand(workspaceRoot);
     const result = {
       workspaceRoot,
@@ -349,7 +372,9 @@ class InvestigatorRole extends BaseAgentRole {
       packageJson: scan.packageJson,
       inspectedFiles,
       searchHits: searchHits.slice(0, 30),
-      testDiscovery
+      testDiscovery,
+      projectUnderstanding,
+      summary: projectUnderstanding ? projectUnderstanding.reportMarkdown : ''
     };
 
     if (!deps.providerInstance || typeof deps.providerInstance.complete !== 'function') {
@@ -361,11 +386,12 @@ class InvestigatorRole extends BaseAgentRole {
     )).join('\n\n');
     const prompt = [
       `User request:\n${redactWorkspaceContent(taskContext.goal || '')}`,
+      projectUnderstanding && projectUnderstanding.reportMarkdown ? `Project understanding evidence:\n${projectUnderstanding.reportMarkdown}` : null,
       `Files (${allFiles.length}):\n${allFiles.slice(0, 30).join('\n') || '(empty)'}`,
       `Search hits:\n${searchHits.slice(0, 10).map((hit) => `${hit.filePath}:${hit.line}: ${hit.preview}`).join('\n') || 'None'}`,
       `Contents:\n${fileContext || 'None'}`,
       `Tests: ${testDiscovery.hasTests ? (testDiscovery.command || 'found') : 'none'}`
-    ].join('\n\n');
+    ].filter(Boolean).join('\n\n');
 
     const response = await deps.providerInstance.complete(
       [{ role: 'user', content: prompt }],
