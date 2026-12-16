@@ -22,7 +22,9 @@ const FILE_EXT_RX = /\b[\w./-]+\.(?:js|jsx|ts|tsx|py|html|css|scss|json|md|java|
 
 const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|find|search|locate|inspect|investigate|understand|map|summari[sz]e|fix\s+bugs?|debug|diagnose|refactor|implement|build|create|creat|modify|edit|update|patch|write(?:\s+file)?|add\s+(?:feature|code|file)|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|run\s+it|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
 
-const INVESTIGATION_TARGET_RX = /\b(project|app|application|code|codebase|repo|repository|workspace|files?|folders?|directory|architecture|structure|function|class|login|auth|test)\b/i;
+const INVESTIGATION_TARGET_RX = /\b(project|app|application|code|codebase|repo|repository|workspace|files?|folders?|directory|architecture|structure|function|class|login|auth|authentication|api|endpoint|route|routes|database|db|frontend|backend|service|component|module|test|tests|dependencies|entry\s*points?)\b/i;
+
+const PROJECT_QUESTION_RX = /^(?:where\s+(?:does|is|are)\b.*\b(?:start|entry|database|db|auth|authentication|route|api|endpoint|implemented|handled|defined)|which\s+(?:files?|modules?|tests?|components?|services?|endpoints?|routes?)\b.*\b(?:implement|depend|cover|related|call|affected|connected|import|handle)|how\s+does\b.*\b(?:authentication|auth|frontend|backend|api|routing|project|app|application|system|service)\b.*\b(?:work|communicate|connect|flow|interact)|what\s+files\s+are\s+(?:likely\s+)?affected\b)/i;
 
 const AMBIGUOUS_SHORT_RX = /^\s*(?:fix\s+(?:this|it|bugs?)|improve\s+(?:this|it)|refactor\s+(?:this|it)|update\s+(?:this|it)|make\s+it\s+responsive|run\s+it|build\s+(?:a|an)\s+\w+(?:\s+\w+)?|add\s+\w+(?:\s+\w+)?)\s*[.!?]?\s*$/i;
 
@@ -130,17 +132,30 @@ function classifyIntent(text, options = {}) {
   const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|propose\s+(?:a\s+)?fix)\b/i.test(raw) || explicitFileCreateOrAdd;
   const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check)\b/i.test(raw);
   const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement|write|propose\s+(?:a\s+)?fix)\b/i.test(raw);
+  const explicitProjectUnderstanding =
+    !hasCodeFence &&
+    !explicitFileCreateOrAdd &&
+    !explicitFindAndModify &&
+    !explicitImplementation &&
+    (
+      /\b(?:understand|map|architecture|entry\s*points?|dependencies|knowledge\s+graph)\b/i.test(raw) &&
+      (hasWorkspaceRef || hasInvestigationTarget || options.hasWorkspace)
+    ) ||
+    (Boolean(options.hasWorkspace || hasWorkspaceRef) && !hasCodeFence && !explicitImplementation && PROJECT_QUESTION_RX.test(raw));
   const explicitCommandRequest = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|(?:(?:python3?|py|node)\s+)?(?:"[^"]+\.(?:py|js|cjs|mjs)"|'[^']+\.(?:py|js|cjs|mjs)'|[\w./-]+\.(?:py|js|cjs|mjs)\b))|install\s+(?:the\s+)?dependencies\b|npm\s+(?:install|test|run\s+[\w:-]+)\b|pip\s+install\b|pytest\b|start\s+(?:the\s+)?(?:dev\s+)?server\b|build\s+(?:the\s+)?project\b)/i.test(raw) || (hasFileRef && /\brun\s+it\b/i.test(raw));
 
   if (
-    explicitInvestigation &&
-    (hasFileRef || hasWorkspaceRef || hasInvestigationTarget) &&
-    !explicitFindAndModify &&
-    !explicitCommandRequest &&
-    !explicitFileCreateOrAdd &&
-    !/\bpropose\s+(?:a\s+)?fix\b/i.test(raw) &&
-    !/\bfind\s+and\s+fix\b/i.test(raw) &&
-    !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch|apply|create|creat|write)\b/i.test(raw)
+    explicitProjectUnderstanding ||
+    (
+      explicitInvestigation &&
+      (hasFileRef || hasWorkspaceRef || hasInvestigationTarget) &&
+      !explicitFindAndModify &&
+      !explicitCommandRequest &&
+      !explicitFileCreateOrAdd &&
+      !/\bpropose\s+(?:a\s+)?fix\b/i.test(raw) &&
+      !/\bfind\s+and\s+fix\b/i.test(raw) &&
+      !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch|apply|create|creat|write)\b/i.test(raw)
+    )
   ) {
     return {
       route: IntentRoute.INVESTIGATE,
