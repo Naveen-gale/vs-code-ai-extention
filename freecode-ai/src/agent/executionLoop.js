@@ -135,10 +135,11 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
   }
 
   const pkgMgr = detectPackageManager(projectDir);
+  const lowerWithoutFiles = lower.replace(/\b[\w./-]+\.(?:py|js|cjs|mjs|ts|tsx|jsx|json|html|css|md)\b/gi, ' __file__ ');
   const wantsInstall = /\b(?:install\s+(?:the\s+)?dependencies|install\s+packages|npm\s+install|pip\s+install)\b/i.test(lower);
-  const wantsBuild = /\b(?:build|compile|bundle|typecheck)\b/i.test(lower);
-  const wantsTest = /\b(?:test|tests|unit\s+tests?|pytest|jest|vitest)\b/i.test(lower);
-  const wantsStartOrRun = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server)|start\s+(?:the\s+)?(?:project|app|server|dev)|startup\s+errors?)\b/i.test(lower);
+  const wantsBuild = /\b(?:build|compile|bundle|typecheck)\b/i.test(lowerWithoutFiles);
+  const wantsTest = /\b(?:test|tests|unit\s+tests?|pytest|jest|vitest)\b/i.test(lowerWithoutFiles);
+  const wantsStartOrRun = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server)|start\s+(?:the\s+)?(?:project|app|server|dev)|startup\s+errors?)\b/i.test(lowerWithoutFiles);
 
   const hasDeclaredDeps = Boolean(
     pkg &&

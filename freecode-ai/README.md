@@ -376,6 +376,15 @@ We welcome contributions from open-source developers worldwide!
 4. Press **`F5`**. A new **Extension Development Host** window will open with Laven active and loaded from your local source code.
 5. Set breakpoints anywhere in `src/` to step through execution.
 
+### Manual Stage 09 Check
+
+1. In the Extension Development Host, open a separate, empty folder (do not use this extension repository as the test workspace).
+2. Open the existing Laven Chat sidebar and ask: `Develop a simple bank management system in this workspace.`
+3. Review the proposed plan and file diff, then approve the file changes. Laven should create a small local project with account creation, deposits, withdrawals, balances, transaction history, validation, and tests.
+4. Approve ordinary terminal commands when prompted (or explicitly select full terminal access). Laven will run the detected checks, repair bounded failures when possible, and finish with a concise result.
+
+This is an educational local demonstration only: it must not connect to financial services or handle real money.
+
 ### Running Automated Tests
 
 Laven features a comprehensive test suite covering all modules, providers, SecretStorage encryption, cache eviction, and quota limits:

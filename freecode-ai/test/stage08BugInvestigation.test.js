@@ -493,6 +493,104 @@ async function test(name, fn) {
     }
   });
 
+  // 16. Direct file development, typoed "pply this in app.py", and Chat-context code handoff for "can creat the test.py and in that wite the code"
+  await test('16. Routes "Develop ... in app.py", "oky pply this in app.py", and "can creat the test.py and in that wite the code" to Stage 03 with Chat context', async () => {
+    assert.strictEqual(classifyIntent('Develop a simple bank management system in this workspace in app.py', { hasWorkspace: true }).route, IntentRoute.IMPLEMENT);
+    assert.strictEqual(classifyIntent('oky pply this in app.py', { hasWorkspace: true, hasRecentChatCode: true }).route, IntentRoute.IMPLEMENT);
+    assert.strictEqual(classifyIntent('can creat the test.py and in that wite the code', { hasWorkspace: true }).route, IntentRoute.IMPLEMENT);
+
+    const ws = makeTempDir('laven-s8-apply-');
+    try {
+      const ctx = makeMemoryContext();
+      const sm = new SecretManager(ctx);
+      const ut = new UsageTracker(ctx);
+      const pm = new ProviderManager(ctx, sm);
+      await sm.storeApiKey('gemini', 'AIza_test_apply_123456');
+      await pm.setActiveProvider('gemini');
+
+      const seenPrompts = [];
+      const bankCode = 'class Account:\n    pass\n\nclass Bank:\n    pass\n';
+      const mockFactory = {
+        create() {
+          return {
+            providerId: 'gemini',
+            model: 'gemini-3-flash-preview',
+            async complete(msgs) {
+              const prompt = msgs.map(m => m.content).join('\n');
+              seenPrompts.push(prompt);
+              if (prompt.includes('test.py')) {
+                return {
+                  text: JSON.stringify({
+                    summary: 'Created test.py with the Bank Management System code from chat.',
+                    changes: [{ filePath: 'test.py', action: 'create', reason: 'Write Bank Management System in test.py', newContent: bankCode }]
+                  }),
+                  usage: { totalTokens: 60 }
+                };
+              }
+              return {
+                text: JSON.stringify({
+                  summary: 'Created app.py with Bank Management System.',
+                  changes: [{ filePath: 'app.py', action: 'create', reason: 'Implement Bank Management System', newContent: bankCode }]
+                }),
+                usage: { totalTokens: 60 }
+              };
+            }
+          };
+        }
+      };
+
+      const agentController = new AgentController({
+        providerManager: pm,
+        secretManager: sm,
+        usageTracker: ut,
+        context: ctx,
+        workspaceRoot: ws,
+        providerFactory: mockFactory
+      });
+      const chatController = new ChatController({
+        secretManager: sm,
+        usageTracker: ut,
+        providerManager: pm,
+        initialProvider: 'gemini',
+        context: ctx
+      });
+      const chatProvider = new ChatProvider({
+        extensionUri: { fsPath: path.resolve(__dirname, '..') },
+        chatController,
+        agentController,
+        secretManager: sm,
+        usageTracker: ut,
+        providerManager: pm
+      });
+      chatProvider._getWorkspaceRoot = () => ws;
+
+      // Seed Chat history as if user previously saw Bank Management code in Chat
+      await chatController.recordConversationMessage({ role: 'user', content: 'Develop a simple bank management system' });
+      await chatController.recordConversationMessage({ role: 'assistant', content: `\`\`\`python\n${bankCode}\`\`\`` });
+
+      agentController.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval) {
+          setImmediate(() => agentController.submitApprovalDecision(evt.approval.approvalId, 'approve'));
+        }
+      });
+
+      // Case A: Typoed apply follow-up receives Chat code context & writes app.py
+      await chatProvider.handleMessage({ command: 'sendMessage', text: 'oky pply this in app.py' });
+      assert.strictEqual(agentController.getActiveTask().status, AGENT_STATES.COMPLETED);
+      assert.strictEqual(fs.readFileSync(path.join(ws, 'app.py'), 'utf8'), bankCode);
+      assert(seenPrompts.some(p => p.includes('Recent Chat conversation') && p.includes('class Bank')), 'Developer must receive prior Chat code context');
+
+      // Case B: Creating test.py with typos passes Chat context and does NOT prematurely treat filename test.py as a test-run command
+      await chatProvider.handleMessage({ command: 'sendMessage', text: 'can creat the test.py and in that wite the code' });
+      const testPyTask = agentController.getActiveTask();
+      assert.strictEqual(testPyTask.status, AGENT_STATES.COMPLETED);
+      assert.strictEqual(fs.readFileSync(path.join(ws, 'test.py'), 'utf8'), bankCode);
+      assert.strictEqual(testPyTask.executionSummary.commandsExecuted.length, 0, 'Creating test.py without "run" must not trigger test execution');
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
   console.log('\n================================================================');
   console.log(`TOTAL STAGE 08 BUG INVESTIGATION TESTS: ${passed + failed}`);
   console.log(`PASSED: ${passed}`);

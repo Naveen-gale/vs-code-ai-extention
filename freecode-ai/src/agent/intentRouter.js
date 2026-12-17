@@ -20,7 +20,7 @@ const WORKSPACE_NOUN_RX = /\b(my\s+project|this\s+project|the\s+project|our\s+pr
 
 const FILE_EXT_RX = /\b[\w./-]+\.(?:js|jsx|ts|tsx|py|html|css|scss|json|md|java|go|rs|cpp|c|cs|php|rb)\b/i;
 
-const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|find|search|locate|inspect|investigate|understand|map|summari[sz]e|fix\s+bugs?|debug|diagnose|refactor|implement|build|create|creat|modify|edit|update|patch|write(?:\s+file)?|add\s+(?:feature|code|file)|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|run\s+it|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
+const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|find|search|locate|inspect|investigate|understand|map|summari[sz]e|fix\s+bugs?|debug|diagnose|refactor|implement|build|develop|develope|program|create|creat|modify|edit|update|patch|write(?:\s+file)?|wite|wright|apply|pply|aply|save|put|paste|insert|place|add\s+(?:feature|code|file)|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|run\s+it|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
 
 const INVESTIGATION_TARGET_RX = /\b(project|app|application|code|codebase|repo|repository|workspace|files?|folders?|directory|architecture|structure|function|class|login|auth|authentication|api|endpoint|route|routes|database|db|frontend|backend|service|component|module|test|tests|dependencies|entry\s*points?|bug|bugs|error|errors|exception|crash|failure|failures|root\s+cause|issue|issues|symptom|stack\s*trace)\b/i;
 
@@ -51,23 +51,26 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  const contextualImplementation = /^(?:(?:ok(?:ay|y)?|yes|please|also|now|then)\s+)*(?:fix|apply|do|change|update|implement|correct|patch|modify|edit|create|creat|add|write)\b/i.test(raw) ||
-    /^(?:fix\s+(?:this|it)|apply\s+(?:that|this|it|the\s+suggested\s+changes?)|do\s+(?:it|that)|change\s+(?:this|it)|update\s+(?:this|it)|implement\s+(?:it|that)|correct\s+(?:it|this)|patch\s+(?:it|this)|(?:create|creat|write|add)\s+(?:it|that|this|the\s+file))\b/i.test(raw);
-  if (contextualImplementation && previousTask && (
-    previousTask.investigationCompleted ||
-    previousTask.status === 'INVESTIGATION_COMPLETED' ||
-    previousTask.status === 'WAITING_FOR_APPROVAL' ||
-    previousTask.status === 'COMPLETED' ||
-    previousTask.status === 'CANCELLED' ||
-    previousTask.pendingApproval ||
-    (previousTask.executionSummary && (
-      previousTask.executionSummary.inspectedFiles?.length ||
-      previousTask.executionSummary.proposedFiles?.length
+  const contextualImplementation = /^(?:(?:ok(?:ay|y)?|yes|please|also|now|then)\s+)*(?:fix|apply|pply|aply|do|change|update|implement|correct|patch|modify|edit|create|creat|add|write|wite|wright|save|put|paste|insert|place)\b/i.test(raw) ||
+    /^(?:fix\s+(?:this|it)|(?:apply|pply|aply)\s+(?:that|this|it|the\s+suggested\s+changes?)|do\s+(?:it|that)|change\s+(?:this|it)|update\s+(?:this|it)|implement\s+(?:it|that)|correct\s+(?:it|this)|patch\s+(?:it|this)|(?:create|creat|write|wite|wright|add|save|put|paste)\s+(?:it|that|this|the\s+(?:file|code)))\b/i.test(raw);
+  if (contextualImplementation && (
+    options.hasRecentChatCode ||
+    (previousTask && (
+      previousTask.investigationCompleted ||
+      previousTask.status === 'INVESTIGATION_COMPLETED' ||
+      previousTask.status === 'WAITING_FOR_APPROVAL' ||
+      previousTask.status === 'COMPLETED' ||
+      previousTask.status === 'CANCELLED' ||
+      previousTask.pendingApproval ||
+      (previousTask.executionSummary && (
+        previousTask.executionSummary.inspectedFiles?.length ||
+        previousTask.executionSummary.proposedFiles?.length
+      ))
     ))
   )) {
     return {
       route: IntentRoute.IMPLEMENT,
-      reason: 'Implementation follow-up reuses the previous investigation or pending patch',
+      reason: 'Implementation follow-up reuses the previous investigation, pending patch, or recent Chat code',
       effectiveGoal: raw
     };
   }
@@ -127,9 +130,10 @@ function classifyIntent(text, options = {}) {
   }
 
   const fileCreateTarget = hasFileRef || /\b(?:in\s+root|in\s+that\s+file|this\s+file|the\s+file|new\s+file|creat\s+file|create\s+file)\b/i.test(raw);
-  const explicitFileCreateOrAdd = (fileCreateTarget && /\b(?:create|creat|write|add|make|generate)\b/i.test(raw)) ||
-    /\b(?:create|creat|write|add)\s+(?:a\s+|the\s+|new\s+)?(?:file|script|module)\b/i.test(raw);
-  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|propose\s+(?:a\s+)?fix)\b/i.test(raw) || explicitFileCreateOrAdd;
+  const explicitFileCreateOrAdd = (fileCreateTarget && /\b(?:create|creat|write|wite|wright|add|make|generate|genrate|develop|develope|build|implement|code|program|save|put|paste|insert|place|apply|pply|aply)\b/i.test(raw)) ||
+    /\b(?:create|creat|write|wite|wright|add|develop|develope)\s+(?:a\s+|the\s+|new\s+)?(?:file|script|module)\b/i.test(raw) ||
+    (hasWorkspaceRef && /\b(?:develop|develope|create|creat)\b/i.test(raw));
+  const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|pply|aply|develop|develope|propose\s+(?:a\s+)?fix)\b/i.test(raw) || explicitFileCreateOrAdd;
   const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check|trace|debug|diagnose)\b/i.test(raw);
   const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement|write|propose\s+(?:a\s+)?fix)\b/i.test(raw);
   const explicitProjectUnderstanding =
@@ -154,7 +158,7 @@ function classifyIntent(text, options = {}) {
       !explicitFileCreateOrAdd &&
       !/\bpropose\s+(?:a\s+)?fix\b/i.test(raw) &&
       !/\bfind\s+and\s+fix\b/i.test(raw) &&
-      !/^(?:please\s+)?(?:fix|implement|modify|edit|update|patch|apply|create|creat|write)\b/i.test(raw)
+      !/^(?:please\s+|can\s+(?:you\s+)?)?(?:fix|implement|modify|edit|update|patch|apply|pply|aply|create|creat|write|wite|wright|develop|develope)\b/i.test(raw)
     )
   ) {
     return {
