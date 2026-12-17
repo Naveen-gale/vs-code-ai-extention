@@ -32,6 +32,38 @@ class ReportGenerator {
     const testResult = results.testResult || null;
     const plan = task.plan || null;
 
+    // Completion messages are deliberately a handoff, not an execution log.
+    // Detailed command output remains in the task timeline for inspection, but
+    // the unified Chat surface gets the useful result, affected files, and
+    // verified outcome only.
+    if (task.status === AGENT_STATES.COMPLETED) {
+      const summary = redactSecretsFromString(results.summary || (plan && plan.summary) || task.title || 'Task completed.');
+      lines.push(summary.replace(/[.\s]*$/, '.') || 'Task completed.');
+
+      const touched = [
+        ...created.map(f => `Created \`${redactSecretsFromString(f)}\``),
+        ...modified.map(f => `Updated \`${redactSecretsFromString(f)}\``),
+        ...deleted.map(f => `Removed \`${redactSecretsFromString(f)}\``)
+      ];
+      if (touched.length > 0) {
+        lines.push('', `Files: ${touched.slice(0, 8).join(', ')}${touched.length > 8 ? `, and ${touched.length - 8} more` : ''}.`);
+      }
+
+      if (testResult && testResult.executed) {
+        lines.push('', testResult.passed
+          ? `Verification passed (${redactSecretsFromString(testResult.command || 'configured checks')}).`
+          : `Verification failed (${redactSecretsFromString(testResult.command || 'configured checks')}).`);
+      } else if (testResult && testResult.denied) {
+        lines.push('', 'Verification was not run because terminal permission was denied.');
+      }
+
+      const limitations = Array.isArray(results.limitations) ? results.limitations : [];
+      if (limitations.length > 0) {
+        lines.push('', `Note: ${redactSecretsFromString(limitations[0])}`);
+      }
+      return lines.join('\n').trim();
+    }
+
     // 1. Honest top-level status / completion summary
     if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED) {
       lines.push('**Finding**');
@@ -77,22 +109,6 @@ class ReportGenerator {
       } else {
         lines.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
         lines.push('\n**PATCH_GENERATED**\nWaiting for your approval.');
-      }
-    } else if (task.status === AGENT_STATES.COMPLETED) {
-      const touched = [...modified, ...created];
-      if (touched.length > 0) {
-        lines.push(`**Applied**\n${touched.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
-        lines.push('\n**Verification**\nFile modification confirmed.');
-        const checks = Array.isArray(results.validationChecks) ? results.validationChecks : [];
-        for (const vc of checks) {
-          if (vc.checked && vc.valid) {
-            lines.push(`- \`${redactSecretsFromString(vc.filePath)}\`: Syntax validation passed (${vc.validator}).`);
-          } else if (vc.limitation) {
-            lines.push(`- \`${redactSecretsFromString(vc.filePath)}\`: ${redactSecretsFromString(vc.limitation)}`);
-          }
-        }
-      } else {
-        lines.push(`**Completed**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
       }
     } else {
       lines.push(redactSecretsFromString(results.summary || task.title || 'Update from Laven.'));
