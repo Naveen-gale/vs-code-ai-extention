@@ -592,12 +592,14 @@ class ChatProvider {
     // 2. Local zero-LLM intent routing between Chat, Coding Agent, and Clarification
     if (this.agentController && retryDepth === 0 && trimmed.length > 0) {
       const wsRoot = this._getWorkspaceRoot();
+      const recentChatInfo = this._getRecentChatContext();
       const decision = options.forceRoute
         ? { route: options.forceRoute, effectiveGoal: trimmed }
         : classifyIntent(trimmed, {
           pendingClarificationGoal: this._pendingClarificationGoal,
           hasWorkspace: Boolean(wsRoot),
-          previousTask: this.agentController ? this.agentController.getActiveTask() : null
+          previousTask: this.agentController ? this.agentController.getActiveTask() : null,
+          hasRecentChatCode: recentChatInfo.hasRecentChatCode
         });
 
       if (decision.route === IntentRoute.CLARIFY) {
@@ -768,6 +770,28 @@ class ChatProvider {
     }
   }
 
+  _getRecentChatContext(limit = 4, maxChars = 6000) {
+    const msgs = this.chatController && this.chatController.messageManager && typeof this.chatController.messageManager.getMessages === 'function'
+      ? this.chatController.messageManager.getMessages()
+      : [];
+    const usable = (Array.isArray(msgs) ? msgs : [])
+      .filter(m => m && !m.error && typeof m.content === 'string' && m.content.trim())
+      .filter(m => m.content.trim() !== 'I cannot directly modify files in your workspace.');
+    const tail = usable.slice(-limit);
+    const hasRecentChatCode = tail.some(m =>
+      m.role === 'assistant' &&
+      (/```|\b(?:def|class|function|const|let|var|import|export)\s+[A-Za-z_]/i.test(m.content) || m.content.length > 180)
+    );
+    if (tail.length === 0) {
+      return { hasRecentChatCode: false, text: '' };
+    }
+    const formatted = tail
+      .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content.trim()}`)
+      .join('\n\n')
+      .slice(-maxChars);
+    return { hasRecentChatCode, text: formatted };
+  }
+
   async _handleAgentTaskInChat(rawUserText, effectiveGoal, options = {}) {
     if (!this.agentController) return;
 
@@ -787,6 +811,8 @@ class ChatProvider {
       this.postMessage({ type: 'status', status: 'ready' });
       return;
     }
+
+    const recentChatInfo = !options.investigationOnly ? this._getRecentChatContext() : { hasRecentChatCode: false, text: '' };
 
     if (this.chatController && typeof this.chatController.recordConversationMessage === 'function') {
       await this.chatController.recordConversationMessage({
@@ -833,6 +859,7 @@ class ChatProvider {
         planOnly: options.planOnly,
         saveReport: options.saveReport,
         terminalPermissionMode: options.terminalPermissionMode,
+        recentChatContext: recentChatInfo.text || '',
         previousInvestigation: options.previousTask ? {
           summary: options.previousTask.executionSummary?.summary || options.previousTask.investigationSummary || '',
           inspectedFiles: (

@@ -1187,7 +1187,7 @@ class AgentController {
     const isReadOnly = Boolean(options.investigationOnly || task.investigationOnly);
     const wantsModification = !isReadOnly && (
       Boolean(options.previousInvestigation) ||
-      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|creat|write|remove|delete|apply|change|propose\s+(?:a\s+)?fix)\b/i.test(goal)
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|refactor|add|create|creat|write|wite|wright|develop|develope|build|save|put|paste|insert|place|remove|delete|apply|pply|aply|change|propose\s+(?:a\s+)?fix)\b/i.test(goal)
     );
     return {
       title: Planner.deriveTitle(goal),
@@ -1663,10 +1663,12 @@ class AgentController {
     }
 
     const goalText = String(task.originalGoal || task.goal || '');
+    const goalWithoutFilenames = goalText.replace(/\b[\w./-]+\.(?:py|js|cjs|mjs|ts|tsx|jsx|json|html|css|md)\b/gi, ' __FILE__ ');
     const explicitCommandGoal = Boolean(
       options.explicitCommand ||
       (Array.isArray(options.explicitCommands) && options.explicitCommands.length > 0) ||
-      /\b(?:run|execute|install|build|compile|start|serve|dev|test|tests|pytest|npm\s+|pnpm\s+|yarn\s+|pip\s+|python3?\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.js"|'[^']+\.js'|[\w./-]+\.js)|startup\s+errors?|build\s+failure)\b/i.test(goalText)
+      /\b(?:run|execute|install|pytest|npm\s+|pnpm\s+|yarn\s+|pip\s+|python3?\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.js"|'[^']+\.js'|[\w./-]+\.js)|startup\s+errors?|build\s+failure)\b/i.test(goalText) ||
+      /\b(?:build|compile|start|serve|dev|test|tests)\b/i.test(goalWithoutFilenames)
     );
     let plannedLoopCommands = (terminalEnabled && explicitCommandGoal && !investigationOnly)
       ? planExecutionCommands(goalText, investigation, workspaceRoot, {
@@ -1681,9 +1683,9 @@ class AgentController {
     // ------------------------------------------------------------------
     const explicitFixGoal = Boolean(
       (options.previousInvestigation && !investigationOnly) ||
-      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|change|propose\s+(?:a\s+)?fix|write(?:\s+file)?|create|creat|add)\b/i.test(task.originalGoal || task.goal || '')
+      /\b(?:fix|repair|modify|edit|patch|implement|update|correct|apply|pply|aply|change|propose\s+(?:a\s+)?fix|write(?:\s+file)?|wite|wright|create|creat|develop|develope|build|save|put|paste|insert|place|add)\b/i.test(task.originalGoal || task.goal || '')
     );
-    const wantsCreateOrWriteFirst = /\b(?:write(?:\s+file)?|create)\b/i.test(goalText) && plannedLoopCommands.length > 0;
+    const wantsCreateOrWriteFirst = /\b(?:write(?:\s+file)?|wite|wright|create|creat|develop|develope|apply|pply|aply|save|put)\b/i.test(goalText) && plannedLoopCommands.length > 0;
     const needsDeveloperPass = Boolean(
       (plannedLoopCommands.length === 0 || wantsCreateOrWriteFirst) && (
         task.plan.shouldModify ||
@@ -1733,6 +1735,7 @@ class AgentController {
           investigation: developerInvestigation,
           createdFiles: task.executionSummary.filesCreated || [],
           lastFailureOutput,
+          recentChatContext: options.recentChatContext || '',
           editsRequired: explicitFixGoal
         },
         options
@@ -1976,7 +1979,9 @@ class AgentController {
             task,
             workspaceRoot,
             commands: plannedCmds,
-            maxIterations: options.maxIterations || 8,
+            // Stage 09 deliberately bounds autonomous repair.  A caller can lower
+            // this for a sensitive task, but the safe product default is five.
+            maxIterations: Number.isFinite(options.maxIterations) ? options.maxIterations : 5,
             taskTimeoutMs: options.taskTimeoutMs || 600000,
             maxIdenticalErrorRetries: options.maxIdenticalErrorRetries || 2,
             onStateChange: async (loopState, details) => {
@@ -2164,7 +2169,14 @@ class AgentController {
     const shouldRunVerification = Boolean(
       terminalEnabled &&
       testerCheck.recommendedCommand &&
-      (explicitCommandGoal || options.runTestsAfterEdit === true) &&
+      // A successful edit is not a successful task until the workspace's real
+      // test command has been attempted.  Explicit run requests and caller
+      // overrides still work, while ordinary feature/scaffold tasks now receive
+      // the same verification guarantee when a test framework is detected.
+      (explicitCommandGoal ||
+        options.runTestsAfterEdit === true ||
+        Boolean(task.plan && task.plan.shouldRunTests) ||
+        hasAppliedEdits) &&
       (!testResult || hasAppliedEdits)
     );
 

@@ -823,7 +823,8 @@ async function test(name, fn) {
       assert.strictEqual(filePrompted, true, 'Stage 03 file creation must still require approval');
       assert.strictEqual(termPrompted, false, 'Full Access must NOT prompt for python test2.py');
       assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
-      assert.ok(task.finalMessage.includes('SUM_OUT: 60'), 'Final reply must include actual command stdout');
+      assert.ok(task.finalMessage.includes('Verification passed'), 'Final reply must report verified command success');
+      assert.ok(!task.finalMessage.includes('SUM_OUT: 60'), 'Final reply must not dump raw terminal output');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

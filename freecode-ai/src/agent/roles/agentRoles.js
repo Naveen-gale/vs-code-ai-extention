@@ -490,7 +490,7 @@ class DeveloperRole extends BaseAgentRole {
         .map(f => String(f || '').replace(/\\/g, '/'))
     );
 
-    const isScaffoldOrCreate = /\b(?:create|creat|scaffold|frontend|react|vite|dashboard|full\s+setup|complete)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
+    const isScaffoldOrCreate = /\b(?:create|creat|write|wite|wright|develop|develope|apply|pply|aply|save|put|implement|build|scaffold|frontend|react|vite|dashboard|full\s+setup|complete)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
     const createdFilesSet = new Set(
       (Array.isArray(taskContext.createdFiles) ? taskContext.createdFiles : [])
         .map(f => String(f || '').replace(/\\/g, '/'))
@@ -539,6 +539,9 @@ class DeveloperRole extends BaseAgentRole {
       `Original user request: ${taskContext.originalGoal || taskContext.goal}`,
       taskContext.goal && taskContext.originalGoal && taskContext.goal !== taskContext.originalGoal
         ? `Task context: ${taskContext.goal}`
+        : '',
+      taskContext.recentChatContext
+        ? `Recent Chat conversation (if the user asks to apply/write/save "this", "it", or "the code", write the exact task and code from here instead of inventing something else):\n${redactWorkspaceContent(String(taskContext.recentChatContext)).slice(0, 6000)}`
         : '',
       taskContext.plan && taskContext.plan.summary ? `Plan: ${taskContext.plan.summary}` : '',
       investigationSummary ? `Investigation:\n${investigationSummary}` : '',
@@ -758,7 +761,7 @@ class ReviewerRole extends BaseAgentRole {
   async execute(taskContext) {
     const editsRequested = Boolean(
       (taskContext.plan && taskContext.plan.shouldModify) ||
-      /\b(fix|repair|modify|edit|patch|implement|update|correct|apply|change|create|creat|add|write)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
+      /\b(fix|repair|modify|edit|patch|implement|update|correct|apply|pply|aply|change|create|creat|add|write|wite|wright|develop|develope|build|save|put|paste|insert|place)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
     );
     const terminalEnabled = taskContext.terminalEnabled !== false;
     const appliedVerification = Boolean(taskContext.appliedVerification);
