@@ -9,7 +9,9 @@
 const { AgentErrorCategory } = require('./errorClassifier');
 
 const DEFAULT_BUDGET = Object.freeze({
-  maxIterations: 8,
+  // Keep autonomous repair finite by default.  Stage 09 uses five attempts
+  // unless an explicit per-task budget asks for fewer or more.
+  maxIterations: 5,
   maxTimeMs: 5 * 60 * 1000,
   maxRequests: 24,
   maxTokens: 120000,

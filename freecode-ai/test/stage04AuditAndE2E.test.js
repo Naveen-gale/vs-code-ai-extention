@@ -192,7 +192,8 @@ async function test(name, fn) {
       assert.strictEqual(terminalPromptCount, 0);
       assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
       assert.ok(task.executionSummary.testResult.output.includes('Laven Stage 04 works'));
-      assert.ok(task.finalMessage.includes('Laven Stage 04 works'));
+      assert.ok(task.finalMessage.includes('Verification passed'));
+      assert.ok(!task.finalMessage.includes('Laven Stage 04 works'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
