@@ -22,11 +22,11 @@ const FILE_EXT_RX = /\b[\w./-]+\.(?:js|jsx|ts|tsx|py|html|css|scss|json|md|java|
 
 const AGENT_ACTION_VERBS_RX = /\b(find\s+and\s+fix|find|search|locate|inspect|investigate|understand|map|summari[sz]e|fix\s+bugs?|debug|diagnose|refactor|implement|build|create|creat|modify|edit|update|patch|write(?:\s+file)?|add\s+(?:feature|code|file)|make\s+.*\s+responsive|run\s+my\s+project|run\s+(?:the\s+)?tests?|run\s+it|test\s+suite|review\s+my\s+code|improve\s+its\s+quality|scan\s+files?|check\s+errors?)\b/i;
 
-const INVESTIGATION_TARGET_RX = /\b(project|app|application|code|codebase|repo|repository|workspace|files?|folders?|directory|architecture|structure|function|class|login|auth|authentication|api|endpoint|route|routes|database|db|frontend|backend|service|component|module|test|tests|dependencies|entry\s*points?)\b/i;
+const INVESTIGATION_TARGET_RX = /\b(project|app|application|code|codebase|repo|repository|workspace|files?|folders?|directory|architecture|structure|function|class|login|auth|authentication|api|endpoint|route|routes|database|db|frontend|backend|service|component|module|test|tests|dependencies|entry\s*points?|bug|bugs|error|errors|exception|crash|failure|failures|root\s+cause|issue|issues|symptom|stack\s*trace)\b/i;
 
-const PROJECT_QUESTION_RX = /^(?:where\s+(?:does|is|are)\b.*\b(?:start|entry|database|db|auth|authentication|route|api|endpoint|implemented|handled|defined)|which\s+(?:files?|modules?|tests?|components?|services?|endpoints?|routes?)\b.*\b(?:implement|depend|cover|related|call|affected|connected|import|handle)|how\s+does\b.*\b(?:authentication|auth|frontend|backend|api|routing|project|app|application|system|service)\b.*\b(?:work|communicate|connect|flow|interact)|what\s+files\s+are\s+(?:likely\s+)?affected\b)/i;
+const PROJECT_QUESTION_RX = /^(?:where\s+(?:does|is|are)\b.*\b(?:start|entry|database|db|auth|authentication|route|api|endpoint|implemented|handled|defined)|which\s+(?:files?|modules?|tests?|components?|services?|endpoints?|routes?)\b.*\b(?:implement|depend|cover|related|call|affected|connected|import|handle)|how\s+does\b.*\b(?:authentication|auth|frontend|backend|api|routing|project|app|application|system|service)\b.*\b(?:work|communicate|connect|flow|interact)|what\s+files\s+are\s+(?:likely\s+)?affected|why\s+(?:does|is|are)\b.*\b(?:fail|failing|crash|crashing|throw|throwing|broken|wrong|returning))\b/i;
 
-const AMBIGUOUS_SHORT_RX = /^\s*(?:fix\s+(?:this|it|bugs?)|improve\s+(?:this|it)|refactor\s+(?:this|it)|update\s+(?:this|it)|make\s+it\s+responsive|run\s+it|build\s+(?:a|an)\s+\w+(?:\s+\w+)?|add\s+\w+(?:\s+\w+)?)\s*[.!?]?\s*$/i;
+const AMBIGUOUS_SHORT_RX = /^\s*(?:fix\s+(?:this|it|bugs?)|improve\s+(?:this|it)|refactor\s+(?:this|it)|update\s+(?:this|it)|make\s+it\s+responsive|run\s+it|there\s+is\s+(?:a\s+)?bug|build\s+(?:a|an)\s+\w+(?:\s+\w+)?|add\s+\w+(?:\s+\w+)?)\s*[.!?]?\s*$/i;
 
 /**
  * Determine whether a message should run in normal Chat, Coding Agent, or ask 1 clarification.
@@ -130,7 +130,7 @@ function classifyIntent(text, options = {}) {
   const explicitFileCreateOrAdd = (fileCreateTarget && /\b(?:create|creat|write|add|make|generate)\b/i.test(raw)) ||
     /\b(?:create|creat|write|add)\s+(?:a\s+|the\s+|new\s+)?(?:file|script|module)\b/i.test(raw);
   const explicitImplementation = /\b(?:fix|repair|implement|modify|edit|update|patch|correct|change|apply|propose\s+(?:a\s+)?fix)\b/i.test(raw) || explicitFileCreateOrAdd;
-  const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check)\b/i.test(raw);
+  const explicitInvestigation = /\b(?:find|locate|search|inspect|investigate|understand|scan|check|trace|debug|diagnose)\b/i.test(raw);
   const explicitFindAndModify = /\band\s+(?:fix|repair|patch|correct|update|modify|implement|write|propose\s+(?:a\s+)?fix)\b/i.test(raw);
   const explicitProjectUnderstanding =
     !hasCodeFence &&

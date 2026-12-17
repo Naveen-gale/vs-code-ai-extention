@@ -18,6 +18,7 @@ const { testRunner } = require('../tools/testRunner');
 const { ReportGenerator } = require('../reportGenerator');
 const { redactWorkspaceContent } = require('../tools/fileTools');
 const { ProjectUnderstandingEngine } = require('../understanding/projectUnderstandingEngine');
+const { BugInvestigationEngine } = require('../investigation/bugInvestigationEngine');
 
 const INVESTIGATOR_SYSTEM_PROMPT = `You are Laven's read-only Workspace Investigator.
 Explain the user's project or investigate the requested issue using ONLY the supplied workspace listing, metadata, search matches, and file contents.
@@ -343,11 +344,12 @@ class InvestigatorRole extends BaseAgentRole {
     }
 
     let projectUnderstanding = null;
+    let engine = deps.projectEngine || null;
     try {
       const roots = Array.isArray(taskContext.workspaceRoots) && taskContext.workspaceRoots.length > 0
         ? taskContext.workspaceRoots
         : workspaceRoot;
-      const engine = deps.projectEngine || new ProjectUnderstandingEngine(roots);
+      engine = engine || new ProjectUnderstandingEngine(roots);
       projectUnderstanding = engine.answerQuestion(taskContext.goal || '', {
         signal: deps.signal,
         maxFiles: 6,
@@ -364,6 +366,35 @@ class InvestigatorRole extends BaseAgentRole {
       }
     }
 
+    let bugInvestigation = null;
+    const isBugInvestigationGoal = /\b(?:bug|bugs|error|errors|exception|crash|fail(?:s|ed|ing|ure)?|broken|wrong|root\s+cause|trace|debug|diagnose|issue)\b/i.test(taskContext.goal || '');
+    if (isBugInvestigationGoal && workspaceRoot) {
+      try {
+        const bugEngine = new BugInvestigationEngine({ projectEngine: engine });
+        bugInvestigation = await bugEngine.investigate(taskContext.goal || '', {
+          workspaceRoot,
+          workspaceRoots: taskContext.workspaceRoots,
+          projectEngine: engine,
+          signal: deps.signal,
+          skipLlm: true
+        });
+        const existingInspected = new Set(inspectedFiles.map(f => f.filePath));
+        for (const p of (bugInvestigation.inspectedFiles || []).slice(0, 6)) {
+          if (!existingInspected.has(p)) {
+            try {
+              const rd = fileTools.readWorkspaceFile(workspaceRoot, p, { maxBytes: 2500, signal: deps.signal });
+              inspectedFiles.push(rd);
+              existingInspected.add(p);
+            } catch (_) {}
+          }
+        }
+      } catch (bugErr) {
+        if (bugErr && (bugErr.name === 'AbortError' || bugErr.code === 'INVESTIGATION_CANCELLED')) {
+          throw bugErr;
+        }
+      }
+    }
+
     const testDiscovery = testRunner.detectTestCommand(workspaceRoot);
     const result = {
       workspaceRoot,
@@ -374,7 +405,10 @@ class InvestigatorRole extends BaseAgentRole {
       searchHits: searchHits.slice(0, 30),
       testDiscovery,
       projectUnderstanding,
-      summary: projectUnderstanding ? projectUnderstanding.reportMarkdown : ''
+      bugInvestigation,
+      summary: bugInvestigation
+        ? bugInvestigation.reportMarkdown
+        : (projectUnderstanding ? projectUnderstanding.reportMarkdown : '')
     };
 
     if (!deps.providerInstance || typeof deps.providerInstance.complete !== 'function') {
@@ -387,6 +421,7 @@ class InvestigatorRole extends BaseAgentRole {
     const prompt = [
       `User request:\n${redactWorkspaceContent(taskContext.goal || '')}`,
       projectUnderstanding && projectUnderstanding.reportMarkdown ? `Project understanding evidence:\n${projectUnderstanding.reportMarkdown}` : null,
+      bugInvestigation && bugInvestigation.reportMarkdown ? `Stage 08 Bug Investigation Evidence:\n${bugInvestigation.reportMarkdown}` : null,
       `Files (${allFiles.length}):\n${allFiles.slice(0, 30).join('\n') || '(empty)'}`,
       `Search hits:\n${searchHits.slice(0, 10).map((hit) => `${hit.filePath}:${hit.line}: ${hit.preview}`).join('\n') || 'None'}`,
       `Contents:\n${fileContext || 'None'}`,
@@ -730,7 +765,7 @@ class ReviewerRole extends BaseAgentRole {
     const testsRequested = Boolean(
       terminalEnabled && (
         (taskContext.plan && taskContext.plan.shouldRunTests) ||
-        /\b(run\s+.*(?:tests?|project)|diagnose\s+errors?)\b/i.test(taskContext.goal || '')
+        /\b(run\s+.*(?:tests?|project)|diagnose\s+errors?)\b/i.test(taskContext.originalGoal || taskContext.goal || '')
       )
     );
 
