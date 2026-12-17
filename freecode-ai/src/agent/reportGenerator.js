@@ -36,6 +36,9 @@ class ReportGenerator {
     if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED) {
       lines.push('**Finding**');
       lines.push(redactSecretsFromString(results.summary || 'The relevant workspace files were inspected.'));
+      if (results.bugInvestigation && results.bugInvestigation.reportMarkdown && !(results.summary || '').includes('## Stage 08 Bug Investigation & Root Cause Report')) {
+        lines.push(`\n${results.bugInvestigation.reportMarkdown}`);
+      }
       if (Array.isArray(results.inspectedFiles) && results.inspectedFiles.length > 0) {
         lines.push(`\n**File**\n${results.inspectedFiles.slice(0, 5).map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
       }

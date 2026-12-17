@@ -1418,9 +1418,16 @@ class AgentController {
         inspectedFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
         relevantFiles: investigation.files || [],
         searchHits: (investigation.searchHits || []).slice(0, 30),
-        projectUnderstanding: investigation.projectUnderstanding ? investigation.projectUnderstanding.analysisSummary : null
+        projectUnderstanding: investigation.projectUnderstanding ? investigation.projectUnderstanding.analysisSummary : null,
+        bugInvestigation: investigation.bugInvestigation ? {
+          confidenceLevel: investigation.bugInvestigation.confidenceLevel,
+          rootCause: investigation.bugInvestigation.rootCause,
+          proposedFix: investigation.bugInvestigation.proposedFix,
+          directlyAffectedFiles: investigation.bugInvestigation.impact ? investigation.bugInvestigation.impact.directlyAffectedFiles : []
+        } : null
       };
       task.executionSummary.projectUnderstanding = investigation.projectUnderstanding || null;
+      task.executionSummary.bugInvestigation = investigation.bugInvestigation || null;
       task.executionSummary.inspectedFiles = (investigation.inspectedFiles || []).map(f => f.filePath);
       task.executionSummary.searchHits = (investigation.searchHits || []).slice(0, 30);
     }
@@ -1433,9 +1440,16 @@ class AgentController {
         inspectedFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
         relevantFiles: (investigation.inspectedFiles || []).map(f => f.filePath),
         searchHits: (investigation.searchHits || []).slice(0, 30),
-        projectUnderstanding: investigation.projectUnderstanding ? investigation.projectUnderstanding.analysisSummary : null
+        projectUnderstanding: investigation.projectUnderstanding ? investigation.projectUnderstanding.analysisSummary : null,
+        bugInvestigation: investigation.bugInvestigation ? {
+          confidenceLevel: investigation.bugInvestigation.confidenceLevel,
+          rootCause: investigation.bugInvestigation.rootCause,
+          proposedFix: investigation.bugInvestigation.proposedFix,
+          directlyAffectedFiles: investigation.bugInvestigation.impact ? investigation.bugInvestigation.impact.directlyAffectedFiles : []
+        } : null
       };
       task.executionSummary.projectUnderstanding = investigation.projectUnderstanding || null;
+      task.executionSummary.bugInvestigation = investigation.bugInvestigation || null;
       task.executionCompleted = false;
       task.verificationSatisfied = false;
       task.executionSummary.summary = investigation.summary || (
