@@ -806,11 +806,14 @@ class ChatProvider {
       const previousTask = options.previousTask || null;
       let taskGoal = effectiveGoal || rawUserText;
       if (!options.investigationOnly && previousTask) {
-        const previousSummary = previousTask.executionSummary?.summary ||
+        const bugRca = previousTask.executionSummary?.bugInvestigation || null;
+        const previousSummary = (bugRca && bugRca.rootCause && bugRca.rootCause.summary) ||
+          previousTask.executionSummary?.summary ||
           previousTask.investigationSummary ||
           previousTask.finalMessage ||
           '';
         const previousFiles = [
+          ...(previousTask.investigationContext?.bugInvestigation?.directlyAffectedFiles || []),
           ...(previousTask.executionSummary?.inspectedFiles || []),
           ...(previousTask.investigationContext?.relevantFiles || [])
         ].filter((v, i, a) => a.indexOf(v) === i).slice(0, 8);
