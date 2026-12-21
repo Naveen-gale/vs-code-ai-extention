@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readWorkspaceFile } = require('./fileTools');
+const { extractCounts } = require('../testing/testResultParser');
 
 /**
  * Detect available test or diagnostic command for the workspace without running anything.
@@ -72,6 +73,29 @@ function detectTestCommand(workspaceRoot) {
     };
   }
 
+  // Fallback: detect standalone python unittest or node:test files only without fabricating scripts
+  try {
+    const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (/^test_.+\.py$|_test\.py$/i.test(entry.name)) {
+        const content = readWorkspaceFile(workspaceRoot, entry.name, { maxBytes: 8000 }).content || '';
+        if (/\bimport\s+pytest\b|\bfrom\s+pytest\b/.test(content)) {
+          return { hasTests: true, command: 'pytest', source: entry.name };
+        }
+        if (/\bimport\s+unittest\b|\bfrom\s+unittest\b/.test(content)) {
+          return { hasTests: true, command: 'python -m unittest discover', source: entry.name };
+        }
+      }
+      if (/(?:^|[._-])(?:test|spec)\.(?:js|cjs|mjs)$/i.test(entry.name)) {
+        const content = readWorkspaceFile(workspaceRoot, entry.name, { maxBytes: 8000 }).content || '';
+        if (/node:test/.test(content)) {
+          return { hasTests: true, command: `node --test ${entry.name}`, source: entry.name };
+        }
+      }
+    }
+  } catch (_) {}
+
   return { hasTests: false, command: null, source: null };
 }
 
@@ -93,7 +117,8 @@ function parseTestSummary(command, execResult) {
   }
 
   const out = String(execResult.output || execResult.stdout || execResult.stderr || '');
-  const passed = execResult.exitCode === 0 && !execResult.cancelled && !execResult.timedOut;
+  const counts = extractCounts(out);
+  const passed = execResult.exitCode === 0 && !execResult.cancelled && !execResult.timedOut && counts.failed === 0;
 
   let summaryText;
   if (execResult.cancelled) {
@@ -101,12 +126,13 @@ function parseTestSummary(command, execResult) {
   } else if (execResult.timedOut) {
     summaryText = `Test execution "${command}" timed out.`;
   } else if (passed) {
-    const passCount = out.match(/PASSED:\s*(\d+)/gi);
-    summaryText = passCount
-      ? `Tests passed cleanly (${passCount.length} suite${passCount.length === 1 ? '' : 's'} reported).`
+    summaryText = counts.parsed
+      ? `Tests passed (${counts.passed} passed, ${counts.failed} failed${counts.skipped ? `, ${counts.skipped} skipped` : ''}).`
       : `Command exited cleanly with status 0.`;
   } else {
-    summaryText = `Command exited with failure code ${execResult.exitCode}.`;
+    summaryText = counts.parsed && counts.failed > 0
+      ? `Tests failed (${counts.passed} passed, ${counts.failed} failed${counts.skipped ? `, ${counts.skipped} skipped` : ''}).`
+      : `Command exited with failure code ${execResult.exitCode}.`;
   }
 
   return {
@@ -115,6 +141,7 @@ function parseTestSummary(command, execResult) {
     exitCode: execResult.exitCode,
     command,
     summaryText,
+    counts,
     output: out
   };
 }

@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { validateProposedFileContent } = require('./tools/codeValidator');
 const { detectTestCommand, parseTestSummary } = require('./tools/testRunner');
+const { discoverTests, buildTestPlan } = require('./testing/testDiscovery');
 const { readWorkspaceFile } = require('./tools/fileTools');
 const { ErrorClassifier } = require('./errorClassifier');
 
@@ -267,5 +268,7 @@ class VerificationEngine {
 
 module.exports = {
   VerificationEngine,
-  VerificationLevel
+  VerificationLevel,
+  discoverTests,
+  buildTestPlan
 };
