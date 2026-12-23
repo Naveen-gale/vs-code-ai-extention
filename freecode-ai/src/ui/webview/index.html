@@ -29,6 +29,9 @@
     <button class="tab-btn" data-tab="dashboard">Usage</button>
   </nav>
 
+  <!-- Global Notification Banner (visible across all tabs) -->
+  <div id="global-provider-alert" class="status-alert" style="display: none; margin: 6px 10px 0;"></div>
+
   <!-- TAB 1: Unified Chat & Coding Interface -->
   <section id="view-chat" class="tab-content active">
     <!-- Chat Header -->
@@ -165,9 +168,6 @@
         </div>
       </div>
 
-      <!-- Live Notification Banner -->
-      <div id="global-provider-alert" class="status-alert" style="display: none;"></div>
-
       <!-- Persistent Cards Grid -->
       <div id="providers-cards-list" class="providers-cards-list"></div>
 
@@ -258,7 +258,8 @@
               <option value="8">Priority 8 (7th Fallback)</option>
               <option value="9">Priority 9 (8th Fallback)</option>
               <option value="10">Priority 10 (9th Fallback)</option>
-              <option value="11">Priority 11 (Lowest)</option>
+              <option value="11">Priority 11 (10th Fallback)</option>
+              <option value="12">Priority 12 (Lowest)</option>
             </select>
             <div class="form-hint">Used when the active provider hits a rate limit or fails.</div>
           </div>

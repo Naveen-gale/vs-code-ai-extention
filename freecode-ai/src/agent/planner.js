@@ -306,7 +306,8 @@ class Planner {
     workspaceScan = null,
     workspaceContext = null,
     contextSummary = '',
-    maxTokens = 650
+    maxTokens = 650,
+    timeoutMs = 20000
   }) {
     if (!goal || typeof goal !== 'string' || !goal.trim()) {
       throw new Error('Task goal cannot be empty.');
@@ -327,11 +328,15 @@ class Planner {
       maxTokens: Number.isFinite(maxTokens) ? maxTokens : 650,
       temperature: 0.2,
       signal,
-      taskType
+      taskType,
+      timeoutMs
     });
 
     if (!response || typeof response.text !== 'string' || response.text.trim().length === 0) {
-      throw new Error('Provider returned an empty response during task planning.');
+      const err = new Error('Provider returned an empty response during task planning.');
+      err.code = 'EMPTY_PLAN_RESPONSE';
+      err.stage = 'response_parsing';
+      throw err;
     }
 
     const plan = Planner.parsePlanResponse(response.text, goal);

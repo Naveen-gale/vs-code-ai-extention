@@ -115,6 +115,11 @@ function resolveExecutableAlias(exe) {
   if (executableCache.has(lower)) {
     return executableCache.get(lower);
   }
+  const pyCacheKey = '__python__';
+  if (executableCache.has(pyCacheKey)) {
+    const cachedPy = executableCache.get(pyCacheKey);
+    return cachedPy || base;
+  }
   const candidates = process.platform === 'win32'
     ? (lower === 'python3' ? ['python', 'py', 'python3'] : [lower, 'python', 'py', 'python3'])
     : (lower === 'python' ? ['python', 'python3'] : [lower, 'python3', 'python']);
@@ -122,9 +127,11 @@ function resolveExecutableAlias(exe) {
   for (const cand of candidates) {
     if (isExecutableAvailable(cand)) {
       executableCache.set(lower, cand);
+      executableCache.set(pyCacheKey, cand);
       return cand;
     }
   }
+  executableCache.set(pyCacheKey, null);
   return base;
 }
 

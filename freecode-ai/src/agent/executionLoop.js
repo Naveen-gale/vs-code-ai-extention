@@ -146,7 +146,9 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
     ((pkg.dependencies && Object.keys(pkg.dependencies).length > 0) ||
      (pkg.devDependencies && Object.keys(pkg.devDependencies).length > 0))
   );
-  if ((wantsInstall || hasDeclaredDeps) && pkg) {
+  const needsJsCommand = wantsInstall || wantsBuild || wantsTest || wantsStartOrRun ||
+    commands.some(c => /^(?:cd\s+\S+\s+&&\s+)?(?:npm|pnpm|yarn|npx)\b/i.test(c));
+  if ((wantsInstall || (hasDeclaredDeps && needsJsCommand)) && pkg) {
     if (pkgMgr === 'pnpm' || pkgMgr === 'yarn' || pkgMgr === 'npm') {
       if (!fs.existsSync(path.join(projectDir, 'node_modules'))) {
         const installCmd = `${cdPrefix}${pkgMgr} install`;
@@ -154,11 +156,11 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
           commands.unshift(installCmd);
         }
       }
-    } else if (pkgMgr === 'pip' && fs.existsSync(path.join(projectDir, 'requirements.txt'))) {
-      const pipCmd = `${cdPrefix}pip install -r requirements.txt`;
-      if (!commands.includes(pipCmd)) {
-        commands.unshift(pipCmd);
-      }
+    }
+  } else if (wantsInstall && pkgMgr === 'pip' && fs.existsSync(path.join(projectDir, 'requirements.txt'))) {
+    const pipCmd = `${cdPrefix}pip install -r requirements.txt`;
+    if (!commands.includes(pipCmd)) {
+      commands.unshift(pipCmd);
     }
   }
 

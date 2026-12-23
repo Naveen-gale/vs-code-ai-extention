@@ -301,9 +301,13 @@ class ProjectKnowledgeGraph {
     }
     for (const node of this.nodes.values()) {
       if (node.type === 'file' && node.data && node.data.isTest && !results.has(node.label)) {
-        const testBase = path.posix.basename(node.label).toLowerCase();
-        if (baseName.length >= 3 && testBase.includes(baseName)) {
-          results.set(node.label, { filePath: node.label, reason: 'Matching test filename convention (inferred)', confidence: 0.7 });
+        const testBase = path.posix.basename(node.label, path.posix.extname(node.label)).toLowerCase();
+        if (baseName.length >= 2) {
+          const escapedBase = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const tokenRx = new RegExp(`(?:^|[._-])${escapedBase}(?:[._-]|$)`, 'i');
+          if (testBase === `${baseName}.test` || testBase === `${baseName}.spec` || testBase === `test_${baseName}` || testBase === `${baseName}_test` || tokenRx.test(testBase)) {
+            results.set(node.label, { filePath: node.label, reason: 'Matching test filename convention (inferred)', confidence: 0.7 });
+          }
         }
       }
     }

@@ -165,9 +165,9 @@ class LimitTracker {
     let retryAfterSeconds = this._extractRetryAfter(effectiveHeaders);
 
     if (code === 'CANCELLED' || status === 499 || combined.includes('aborted by user') || combined.includes('cancelled')) {
-      category = ErrorCategory.TIMEOUT;
+      category = ErrorCategory.UNKNOWN;
       retryAfterSeconds = 0;
-    } else if (code === 'EMPTY_RESPONSE' || code === 'EMPTY_PLAN_RESPONSE' || combined.includes('empty response') || combined.includes('returned no text')) {
+    } else if (code === 'EMPTY_RESPONSE' || code === 'EMPTY_PLAN_RESPONSE' || combined.includes('empty response') || combined.includes('empty completion') || combined.includes('returned no text')) {
       category = ErrorCategory.EMPTY_RESPONSE;
       retryAfterSeconds = 1;
     } else if (
@@ -188,14 +188,16 @@ class LimitTracker {
       retryAfterSeconds = 1;
     } else if (status === 413 || combined.includes('context length') || combined.includes('context window') || combined.includes('too many tokens') || combined.includes('maximum context') || combined.includes('context overflow')) {
       category = ErrorCategory.CONTEXT_TOO_LARGE;
+    } else if (
+      status === 402 ||
+      ((status === 429 || combined.includes('rate limit') || combined.includes('rate_limit') || combined.includes('too many requests')) &&
+      (combined.includes('quota') || combined.includes('insufficient_quota') || combined.includes('exceeded your current quota') || combined.includes('billing')))
+    ) {
+      category = ErrorCategory.QUOTA_EXHAUSTED;
     } else if (status === 429 || combined.includes('rate limit') || combined.includes('rate_limit') || combined.includes('too many requests')) {
-      if (combined.includes('quota') || combined.includes('insufficient_quota') || combined.includes('exceeded your current quota') || combined.includes('billing')) {
-        category = ErrorCategory.QUOTA_EXHAUSTED;
-      } else {
-        category = ErrorCategory.RATE_LIMIT;
-        if (!retryAfterSeconds) {
-          retryAfterSeconds = 60; // Default 60 seconds rate limit cooldown
-        }
+      category = ErrorCategory.RATE_LIMIT;
+      if (!retryAfterSeconds) {
+        retryAfterSeconds = 60; // Default 60 seconds rate limit cooldown
       }
     } else if (
       status === 401 ||
@@ -281,13 +283,22 @@ class LimitTracker {
 
     if (!headerVal) return null;
 
-    // Check if seconds or epoch timestamp
-    const parsedSec = parseFloat(headerVal);
-    if (!isNaN(parsedSec)) {
-      // If epoch timestamp in seconds (e.g., 1700000000)
+    // Check if seconds, ms, duration (e.g. 6m0s), or epoch timestamp
+    const rawTrimmed = String(headerVal).trim();
+    const msMatch = rawTrimmed.match(/^(\d+(?:\.\d+)?)ms$/i);
+    if (msMatch) {
+      return Math.max(1, Math.ceil(parseFloat(msMatch[1]) / 1000));
+    }
+    const minSecMatch = rawTrimmed.match(/^(?:(\d+)m)?(\d+(?:\.\d+)?)s$/i);
+    if (minSecMatch) {
+      const mins = minSecMatch[1] ? Number(minSecMatch[1]) : 0;
+      const secs = parseFloat(minSecMatch[2]);
+      return Math.max(1, Math.ceil(mins * 60 + secs));
+    }
+    if (/^\d+(?:\.\d+)?$/.test(rawTrimmed)) {
+      const parsedSec = parseFloat(rawTrimmed);
       if (parsedSec > 1000000000) {
-        const delta = Math.max(1, Math.ceil((parsedSec * 1000 - Date.now()) / 1000));
-        return delta;
+        return Math.max(1, Math.ceil((parsedSec * 1000 - Date.now()) / 1000));
       }
       return Math.max(1, Math.ceil(parsedSec));
     }
@@ -299,19 +310,6 @@ class LimitTracker {
     }
 
     return null;
-  }
-
-  /**
-   * Reset / clear cooldown for a provider or all providers.
-   * Useful when an API key is updated or rate limit is cleared.
-   * @param {string|null} [providerId]
-   */
-  clearCooldown(providerId = null) {
-    if (providerId) {
-      this.cooldowns.delete(providerId.toLowerCase());
-    } else {
-      this.cooldowns.clear();
-    }
   }
 
   /**

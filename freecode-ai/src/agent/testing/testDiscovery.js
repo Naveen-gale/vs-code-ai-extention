@@ -60,6 +60,13 @@ function isTestFilePath(relPath) {
   );
 }
 
+function isPythonFileWithTests(absPath, relPath) {
+  const segs = normalizeRel(relPath).toLowerCase().split('/');
+  if (segs.some(s => TEST_DIR_NAMES.has(s))) return true;
+  const txt = safeReadText(absPath, 16 * 1024);
+  return /\b(?:import\s+(?:unittest|pytest)|from\s+(?:unittest|pytest)\b|unittest\.TestCase)\b|(?:^|\r?\n)\s*(?:def\s+test_|class\s+Test[A-Z0-9_])/.test(txt);
+}
+
 function walkTestFiles(workspaceRoot, maxEntries = 600) {
   const testFiles = [];
   const sourceFiles = [];
@@ -84,7 +91,8 @@ function walkTestFiles(workspaceRoot, maxEntries = 600) {
         walk(abs);
       } else if (entry.isFile()) {
         visited++;
-        if (isTestFilePath(rel)) {
+        const isPy = entry.name.toLowerCase().endsWith('.py');
+        if (isTestFilePath(rel) && (!isPy || isPythonFileWithTests(abs, rel))) {
           testFiles.push(rel);
         } else if (/\.(?:js|cjs|mjs|ts|tsx|jsx|py|java|go|rs)$/.test(entry.name)) {
           sourceFiles.push(rel);
@@ -148,7 +156,11 @@ function detectPythonFramework(workspaceRoot, testFiles = []) {
     if (/\bimport\s+unittest\b|\bfrom\s+unittest\b|\bunittest\.TestCase\b/.test(sample)) {
       return { framework: 'unittest', configured: true };
     }
-    return { framework: 'unittest', configured: false };
+    const inTestDir = pyTests.some(f => normalizeRel(f).toLowerCase().split('/').some(s => TEST_DIR_NAMES.has(s)));
+    if (inTestDir) {
+      return { framework: 'unittest', configured: false };
+    }
+    return null;
   }
   return null;
 }
@@ -213,9 +225,13 @@ function discoverTests(workspaceRoot, options = {}) {
   let primaryFramework = null;
   let primarySource = null;
 
+  const hasRootPkg = fs.existsSync(path.join(workspaceRoot, 'package.json'));
+  const affectsFreecodeAi = affectedFiles.some(af => af.startsWith('freecode-ai/'));
   const pkgCandidates = [
     { rel: 'package.json', prefix: '', dir: workspaceRoot },
-    { rel: 'freecode-ai/package.json', prefix: 'cd freecode-ai && ', dir: path.join(workspaceRoot, 'freecode-ai') }
+    ...((!hasRootPkg || affectsFreecodeAi || affectedFiles.length === 0)
+      ? [{ rel: 'freecode-ai/package.json', prefix: 'cd freecode-ai && ', dir: path.join(workspaceRoot, 'freecode-ai') }]
+      : [])
   ];
 
   for (const cand of pkgCandidates) {
@@ -342,11 +358,13 @@ function discoverTests(workspaceRoot, options = {}) {
       } catch (_) {}
     }
 
-    // 2. Direct basename match
+    // 2. Direct basename match (delimited token match to prevent substring false positives)
     if (base.length >= 2) {
+      const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const tokenRx = new RegExp(`(?:^|[._-])${escapedBase}(?:[._-]|$)`, 'i');
       for (const tf of testFiles) {
         const tBase = path.posix.basename(tf, path.posix.extname(tf)).toLowerCase();
-        if (tBase === `${base}.test` || tBase === `${base}.spec` || tBase === `test_${base}` || tBase === `${base}_test` || tBase.includes(base)) {
+        if (tBase === `${base}.test` || tBase === `${base}.spec` || tBase === `test_${base}` || tBase === `${base}_test` || tokenRx.test(tBase)) {
           targetedSet.add(tf);
           foundForFile = true;
         }

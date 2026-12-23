@@ -969,7 +969,7 @@ body {
   bottom: 28px;
   left: 0;
   width: 210px;
-  background: var(--bg-panel, #252526);
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background, #252526));
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
@@ -978,6 +978,12 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.header-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .permission-mode-option {

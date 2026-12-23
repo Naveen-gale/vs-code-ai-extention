@@ -83,7 +83,7 @@ class StatusBarManager {
 
     if (typeof vscode.MarkdownString === 'function') {
       const md = new vscode.MarkdownString(tooltipText);
-      md.isTrusted = true;
+      md.isTrusted = false;
       this.statusBarItem.tooltip = md;
     } else {
       this.statusBarItem.tooltip = tooltipText;

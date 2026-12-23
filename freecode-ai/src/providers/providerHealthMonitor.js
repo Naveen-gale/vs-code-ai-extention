@@ -26,6 +26,7 @@ function stateFor(category) {
 }
 function delayFor(category, retryAfterSeconds) {
   if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) return retryAfterSeconds * 1000;
+  if (category === ErrorCategory.CONTEXT_TOO_LARGE) return 0;
   if ([ErrorCategory.INVALID_API_KEY, ErrorCategory.PERMISSION_DENIED, ErrorCategory.QUOTA_EXHAUSTED].includes(category)) return Infinity;
   if (category === ErrorCategory.RATE_LIMIT) return 60000;
   if ([ErrorCategory.MODEL_NOT_FOUND, ErrorCategory.UNSUPPORTED_MODEL].includes(category)) return 300000;
@@ -50,12 +51,33 @@ class ProviderHealthMonitor {
   }
   recordFailure(providerId, modelId, classification = {}) {
     const old = this.get(providerId, modelId); const category = classification.category || ErrorCategory.UNKNOWN; const now = new Date().toISOString(); const delay = delayFor(category, classification.retryAfterSeconds);
+    if (delay === 0) return { ...old };
     const record = { ...old, providerId, modelId: modelId || null, state: stateFor(category), lastFailedRequest: now, lastHealthCheck: now, errorCategory: category, failureCount: old.failureCount + 1, consecutiveFailureCount: old.consecutiveFailureCount + 1, cooldownExpiresAt: delay === Infinity ? 'manual-recheck-required' : Date.now() + delay };
     this.records.set(this._key(providerId, modelId), record); return { ...record };
   }
   recheck(providerId, modelId) {
-    const record = { ...this.get(providerId, modelId), providerId, modelId: modelId || null, state: HealthState.UNVERIFIED, errorCategory: null, cooldownExpiresAt: null, lastHealthCheck: new Date().toISOString() };
+    const record = { ...this.get(providerId, modelId), providerId, modelId: modelId || null, state: HealthState.UNVERIFIED, errorCategory: null, consecutiveFailureCount: 0, cooldownExpiresAt: null, lastHealthCheck: new Date().toISOString() };
     this.records.set(this._key(providerId, modelId), record); return { ...record };
+  }
+  recheckProvider(providerId) {
+    if (!providerId) return;
+    const prefix = `${providerId}:`;
+    const now = new Date().toISOString();
+    for (const [key, val] of this.records.entries()) {
+      if (key.startsWith(prefix)) {
+        this.records.set(key, {
+          ...val,
+          state: HealthState.UNVERIFIED,
+          errorCategory: null,
+          consecutiveFailureCount: 0,
+          cooldownExpiresAt: null,
+          lastHealthCheck: now
+        });
+      }
+    }
+  }
+  clearAll() {
+    this.records.clear();
   }
 }
 function getSharedHealthMonitor(providerManager) {

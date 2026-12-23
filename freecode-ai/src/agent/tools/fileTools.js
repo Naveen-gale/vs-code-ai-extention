@@ -216,10 +216,12 @@ function readWorkspaceFile(workspaceRoot, targetPath, options = {}) {
   const requestedLimit = Number.isFinite(options.maxBytes) ? Math.floor(options.maxBytes) : 40000;
   const maxBytes = Math.max(1, Math.min(requestedLimit, MAX_FILE_BYTES));
   const canonicalFile = fs.realpathSync(absPath);
+  const resolvedAbs = path.resolve(absPath).toLowerCase();
   const cacheKey = `${canonicalFile}|${maxBytes}`;
   const openDocument = vscode.workspace && Array.isArray(vscode.workspace.textDocuments)
     ? vscode.workspace.textDocuments.find((document) => {
       if (!document || !document.uri || !document.uri.fsPath) return false;
+      if (path.resolve(document.uri.fsPath).toLowerCase() === resolvedAbs) return true;
       try {
         return fs.realpathSync(document.uri.fsPath) === canonicalFile;
       } catch (_) {
@@ -230,7 +232,7 @@ function readWorkspaceFile(workspaceRoot, targetPath, options = {}) {
   const cacheVersion = openDocument
     ? `document:${openDocument.version}`
     : `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
-  const cached = readCache.get(cacheKey);
+  const cached = options.useCache !== false ? readCache.get(cacheKey) : null;
   if (cached && cached.version === cacheVersion) {
     return { ...cached.value };
   }
@@ -238,7 +240,14 @@ function readWorkspaceFile(workspaceRoot, targetPath, options = {}) {
 
   let bytes;
   if (openDocument && typeof openDocument.getText === 'function') {
-    bytes = Buffer.from(openDocument.getText().slice(0, maxBytes + 1), 'utf8');
+    const fullBuf = Buffer.from(openDocument.getText(), 'utf8');
+    if (fullBuf.length > maxBytes + 1) {
+      let end = maxBytes + 1;
+      while (end > 0 && (fullBuf[end] & 0xC0) === 0x80) end -= 1;
+      bytes = fullBuf.subarray(0, end);
+    } else {
+      bytes = fullBuf;
+    }
   } else {
     const fd = fs.openSync(absPath, 'r');
     try {

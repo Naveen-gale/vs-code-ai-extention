@@ -119,6 +119,7 @@
   let currentActiveProvider = null;
   let currentActiveModel = null;
   let currentPermissionMode = 'manual';
+  let permissionModeSynced = false;
   let modalTargetProvider = null;
 
   const PERMISSION_MODE_LABELS = {
@@ -163,6 +164,7 @@
       opt.addEventListener('click', (e) => {
         e.stopPropagation();
         const mode = opt.dataset.mode;
+        permissionModeSynced = true;
         applyPermissionModeUi(mode);
         setPermissionMenuOpen(false);
         if (vscode) {
@@ -647,11 +649,12 @@
           copyToClipboard(code);
           btnCopyCode.classList.add('copied');
           const textSpan = btnCopyCode.querySelector('.btn-text');
-          const oldText = textSpan ? textSpan.textContent : 'Copy';
           if (textSpan) textSpan.textContent = 'Copied!';
-          setTimeout(() => {
+          if (btnCopyCode._resetTimer) clearTimeout(btnCopyCode._resetTimer);
+          btnCopyCode._resetTimer = setTimeout(() => {
             btnCopyCode.classList.remove('copied');
-            if (textSpan) textSpan.textContent = oldText;
+            if (textSpan) textSpan.textContent = 'Copy';
+            btnCopyCode._resetTimer = null;
           }, 2000);
         }
         return;
@@ -667,11 +670,12 @@
           vscode.postMessage({ command: 'insertCode', text: code });
           btnInsertCode.classList.add('inserted');
           const textSpan = btnInsertCode.querySelector('.btn-text');
-          const oldText = textSpan ? textSpan.textContent : 'Insert';
           if (textSpan) textSpan.textContent = 'Inserted!';
-          setTimeout(() => {
+          if (btnInsertCode._resetTimer) clearTimeout(btnInsertCode._resetTimer);
+          btnInsertCode._resetTimer = setTimeout(() => {
             btnInsertCode.classList.remove('inserted');
-            if (textSpan) textSpan.textContent = oldText;
+            if (textSpan) textSpan.textContent = 'Insert';
+            btnInsertCode._resetTimer = null;
           }, 2000);
         }
         return;
@@ -679,10 +683,11 @@
 
       // Save agent report (.laven/agent-reports/)
       const btnSaveReport = e.target.closest('.btn-save-report');
-      if (btnSaveReport && vscode) {
+      if (btnSaveReport && vscode && !btnSaveReport.disabled) {
         const taskId = btnSaveReport.dataset.taskId;
-        vscode.postMessage({ command: 'saveAgentReport', taskId });
+        btnSaveReport.disabled = true;
         btnSaveReport.textContent = 'Saving...';
+        vscode.postMessage({ command: 'saveAgentReport', taskId });
         return;
       }
 
@@ -708,15 +713,21 @@
   }
 
   function sendMessage() {
+    if (sendBtn && sendBtn.disabled) return;
     const text = promptInput.value.trim();
     if (!text) return;
 
     if (vscode) {
-      vscode.postMessage({
+      const payload = {
         command: 'sendMessage',
-        text: text,
-        terminalPermissionMode: currentPermissionMode
-      });
+        text: text
+      };
+      // Only include terminalPermissionMode once synced or explicitly chosen,
+      // preventing an uninitialized webview default from overwriting persisted Full Access.
+      if (permissionModeSynced) {
+        payload.terminalPermissionMode = currentPermissionMode;
+      }
+      vscode.postMessage(payload);
     }
 
     promptInput.value = '';
@@ -725,12 +736,12 @@
     showTyping('Laven is working...', false);
   }
 
-  function showTyping(label, isAgent = false) {
+  function showTyping(label, isAgent = false, cancellable = false) {
     typingIndicator.classList.add('active');
     const typingTextEl = document.getElementById('typing-text');
     if (typingTextEl) typingTextEl.textContent = label || 'Laven is working...';
     if (btnStopAgent) {
-      btnStopAgent.style.display = isAgent ? 'inline-block' : 'none';
+      btnStopAgent.style.display = (isAgent || cancellable) ? 'inline-block' : 'none';
     }
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
   }
@@ -893,6 +904,7 @@
           vscode.postMessage({
             command: 'agentDecision',
             approvalId: approval.approvalId,
+            taskId: approval.taskId,
             decision: 'allow_once'
           });
         }
@@ -907,12 +919,30 @@
           vscode.postMessage({
             command: 'agentDecision',
             approvalId: approval.approvalId,
+            taskId: approval.taskId,
             decision: 'deny'
           });
         }
       });
 
       approvalBarActions.appendChild(btnAllowOnce);
+      if (!approval.isDestructive && !approval.isSensitive) {
+        const btnAllowTask = document.createElement('button');
+        btnAllowTask.className = 'approval-btn secondary';
+        btnAllowTask.textContent = 'Allow Task';
+        btnAllowTask.addEventListener('click', () => {
+          clearApprovalPrompt();
+          if (vscode) {
+            vscode.postMessage({
+              command: 'agentDecision',
+              approvalId: approval.approvalId,
+              taskId: approval.taskId,
+              decision: 'allow_task'
+            });
+          }
+        });
+        approvalBarActions.appendChild(btnAllowTask);
+      }
       approvalBarActions.appendChild(btnDeny);
     }
   }
@@ -1214,12 +1244,12 @@
       header.className = 'provider-card-header';
       header.innerHTML = `
         <div class="provider-card-title">
-          <span>${p.name}</span>
+          <span>${escapeHtml(p.name || p.id)}</span>
           <span class="priority-tag" title="Failover Priority #${p.priority || 1}">#${p.priority || 1}</span>
           ${isAct ? '<span class="active-tag">Active</span>' : ''}
         </div>
         <span class="badge-status ${p.isConfigured ? 'configured' : 'unconfigured'}">
-          ${p.status}
+          ${escapeHtml(p.status || '')}
         </span>
       `;
       card.appendChild(header);
@@ -1236,7 +1266,7 @@
       details.innerHTML = `
         <div class="detail-line">
           <span class="detail-label">Connection</span>
-          <span class="detail-val">${connText}</span>
+          <span class="detail-val">${escapeHtml(connText)}</span>
         </div>
         <div class="detail-line">
           <span class="detail-label">Priority</span>
@@ -1244,11 +1274,11 @@
         </div>
         <div class="detail-line">
           <span class="detail-label">${p.requiresApiKey ? 'API Key' : 'Endpoint'}</span>
-          <span class="detail-val">${p.requiresApiKey ? (p.maskedKey || 'Not configured') : (p.endpoint || 'Default local')}</span>
+          <span class="detail-val">${escapeHtml(p.requiresApiKey ? (p.maskedKey || 'Not configured') : (p.endpoint || 'Default local'))}</span>
         </div>
         <div class="detail-line">
           <span class="detail-label">Model</span>
-          <span class="detail-val" style="max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.selectedModel || 'Default'}</span>
+          <span class="detail-val" style="max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(p.selectedModel || 'Default')}</span>
         </div>
       `;
       card.appendChild(details);
@@ -1499,6 +1529,9 @@
     if (modalSelectionMode) {
       modalSelectionMode.value = providerInfo.selectionMode || 'manual';
     }
+    if (modalBtnRemove) {
+      modalBtnRemove.style.display = providerInfo.isConfigured ? 'inline-block' : 'none';
+    }
 
     const initialModels = DEFAULT_MODELS[providerId] || [];
     populateModalModels(initialModels, providerInfo.selectedModel || (initialModels[0] ? initialModels[0].id : null));
@@ -1506,11 +1539,18 @@
     if (vscode) {
       vscode.postMessage({
         command: 'fetchModels',
-        provider: providerId
+        provider: providerId,
+        endpoint: (providerInfo.endpoint || undefined)
       });
     }
 
     manageModal.style.display = 'flex';
+  }
+
+  function readModalPriority() {
+    if (!modalPrioritySelect) return 1;
+    const parsed = parseInt(modalPrioritySelect.value, 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
   }
 
   if (modalProviderDropdown) {
@@ -1522,11 +1562,14 @@
   if (modalPrioritySelect) {
     modalPrioritySelect.addEventListener('change', () => {
       if (modalTargetProvider && vscode) {
-        vscode.postMessage({
-          command: 'setProviderPriority',
-          provider: modalTargetProvider,
-          priority: Number(modalPrioritySelect.value)
-        });
+        const providerInfo = cachedProvidersList.find(p => p.id === modalTargetProvider);
+        if (providerInfo && providerInfo.isConfigured) {
+          vscode.postMessage({
+            command: 'setProviderPriority',
+            provider: modalTargetProvider,
+            priority: readModalPriority()
+          });
+        }
       }
     });
   }
@@ -1555,8 +1598,10 @@
     if (!modalTargetProvider) return;
 
     const providerInfo = cachedProvidersList.find(p => p.id === modalTargetProvider);
-    const priorityVal = modalPrioritySelect ? Number(modalPrioritySelect.value) : 1;
+    const priorityVal = readModalPriority();
     const selectionMode = modalSelectionMode ? modalSelectionMode.value : 'manual';
+
+    if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = true;
 
     if (modalTargetProvider === 'ollama') {
       const endpoint = (modalEndpointInput && modalEndpointInput.value.trim()) || 'http://127.0.0.1:11434';
@@ -1566,7 +1611,8 @@
           command: 'saveAndTestConnection',
           provider: 'ollama',
           endpoint: endpoint,
-          priority: priorityVal
+          priority: priorityVal,
+          selectionMode
         });
       }
     } else {
@@ -1577,12 +1623,13 @@
       );
 
       if (!key && !isAlreadyConfigured) {
+        if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = false;
         showModalAlert(`Please enter an API key for ${modalTargetProvider.toUpperCase()}.`, 'error');
         return;
       }
 
       const endpointVal = ((modalTargetProvider === 'cloudflare' || modalTargetProvider === 'nvidia' || modalTargetProvider === 'freellmapi') && modalEndpointInput)
-        ? (modalEndpointInput.value.trim() || undefined)
+        ? modalEndpointInput.value.trim()
         : undefined;
 
       showModalAlert(`Testing connection for ${modalTargetProvider.toUpperCase()}...`, 'info');
@@ -1605,7 +1652,7 @@
 
     const providerInfo = cachedProvidersList.find(p => p.id === modalTargetProvider);
     let selectedModel = modalModelSelect ? modalModelSelect.value : null;
-    const priorityVal = modalPrioritySelect ? Number(modalPrioritySelect.value) : 1;
+    const priorityVal = readModalPriority();
     const selectionMode = modalSelectionMode ? modalSelectionMode.value : 'manual';
 
     if (!selectedModel || selectedModel.startsWith('Loading')) {
@@ -1650,7 +1697,7 @@
       }
 
       const endpointVal = ((modalTargetProvider === 'cloudflare' || modalTargetProvider === 'nvidia' || modalTargetProvider === 'freellmapi') && modalEndpointInput)
-        ? (modalEndpointInput.value.trim() || undefined)
+        ? modalEndpointInput.value.trim()
         : undefined;
 
       if (key) {
@@ -1662,6 +1709,7 @@
             endpoint: endpointVal,
             model: selectedModel,
             priority: priorityVal,
+            selectionMode,
             activate: true
           });
         }
@@ -1730,9 +1778,11 @@
           command: 'fetchModels',
           provider: modalTargetProvider,
           apiKey: keyVal || undefined,
-          endpoint: endpointVal
+          endpoint: endpointVal,
+          forceRefresh: true
         });
       }
+      if (modalBtnRefreshModels) modalBtnRefreshModels.disabled = true;
     });
   }
 
@@ -1753,10 +1803,14 @@
       if (keyVal.length >= 6 && modalTargetProvider && vscode) {
         clearTimeout(apiKeyFetchTimer);
         apiKeyFetchTimer = setTimeout(() => {
+          const endpointVal = ((modalTargetProvider === 'cloudflare' || modalTargetProvider === 'nvidia' || modalTargetProvider === 'freellmapi') && modalEndpointInput)
+            ? (modalEndpointInput.value.trim() || undefined)
+            : undefined;
           vscode.postMessage({
             command: 'fetchModels',
             provider: modalTargetProvider,
-            apiKey: keyVal
+            apiKey: keyVal,
+            endpoint: endpointVal
           });
         }, 600);
       }
@@ -1822,24 +1876,30 @@
     }
   }
 
+  let globalAlertTimer = null;
   function showGlobalAlert(msg, type) {
     if (globalProviderAlert) {
       globalProviderAlert.textContent = msg;
       globalProviderAlert.className = `status-alert ${type}`;
       globalProviderAlert.style.display = 'block';
-      setTimeout(() => {
+      if (globalAlertTimer) clearTimeout(globalAlertTimer);
+      globalAlertTimer = setTimeout(() => {
         globalProviderAlert.style.display = 'none';
+        globalAlertTimer = null;
       }, 4000);
     }
   }
 
   // 5. Dashboard Logic
+  let dashboardRequestSeq = 0;
   function requestDashboardData() {
     if (vscode) {
+      dashboardRequestSeq += 1;
       const selectedProv = dashProviderSelect ? dashProviderSelect.value : 'current';
       vscode.postMessage({
         command: 'getDashboardData',
-        provider: selectedProv
+        provider: selectedProv,
+        requestId: dashboardRequestSeq
       });
     }
   }
@@ -1986,6 +2046,7 @@
         }
 
         if (msg.state && msg.state.terminalPermissionMode) {
+          permissionModeSynced = true;
           applyPermissionModeUi(msg.state.terminalPermissionMode);
         }
 
@@ -1994,10 +2055,15 @@
         } else {
           clearApprovalPrompt();
         }
+
+        if (msg.state && (msg.state.isExecuting || msg.state.pendingApproval)) {
+          showTyping(msg.state.activeTaskStatus || 'Laven is working...', true);
+        }
         break;
       }
 
       case 'terminalPermissionModeUpdated':
+        permissionModeSynced = true;
         applyPermissionModeUi(msg.mode);
         break;
 
@@ -2029,12 +2095,27 @@
             emptyState.style.display = 'block';
           }
         }
-        switchTab('chat');
+        if (!msg.preserveTab) {
+          switchTab('chat');
+        }
         break;
       }
 
+      case 'switchTab':
+        if (msg.tab) switchTab(msg.tab);
+        break;
+
       case 'providersListUpdated':
         renderProvidersCards(msg.providers);
+        if (manageModal && manageModal.style.display === 'flex' && modalTargetProvider && Array.isArray(msg.providers)) {
+          const cur = msg.providers.find(p => p.id === modalTargetProvider);
+          if (cur && modalMaskedKey) {
+            modalMaskedKey.textContent = cur.maskedKey || 'Not configured';
+          }
+          if (cur && modalBtnRemove) {
+            modalBtnRemove.style.display = cur.isConfigured ? 'inline-block' : 'none';
+          }
+        }
         break;
 
       case 'stateUpdated': {
@@ -2049,20 +2130,24 @@
           updateHeaderPill(null, null, null);
         }
         if (msg.state && msg.state.terminalPermissionMode) {
+          permissionModeSynced = true;
           applyPermissionModeUi(msg.state.terminalPermissionMode);
         }
         break;
       }
 
-      case 'messageAdded':
-        hideTyping();
-        const streamingBubble = messagesContainer.querySelector('.message-bubble.assistant.streaming');
-        if (streamingBubble) streamingBubble.remove();
+      case 'messageAdded': {
+        const isUserEcho = msg.message && msg.message.role === 'user';
+        if (!isUserEcho) {
+          hideTyping();
+          const streamingBubble = messagesContainer.querySelector('.message-bubble.assistant.streaming');
+          if (streamingBubble) streamingBubble.remove();
+        }
         appendMessage(msg.message);
         break;
+      }
 
       case 'messageDelta': {
-        hideTyping();
         let bubble = messagesContainer.querySelector('.message-bubble.assistant.streaming');
         if (!bubble) {
           bubble = document.createElement('div');
@@ -2077,7 +2162,7 @@
                 <span class="assistant-name">Laven</span>
                 <span class="streaming-dot"></span>
               </div>
-              <span class="active-model-tag">${currentActiveModel || 'AI'}</span>
+              <span class="active-model-tag">${escapeHtml(currentActiveModel || 'AI')}</span>
             </div>
             <div class="message-text assistant-text md-content"></div>
           `;
@@ -2104,7 +2189,7 @@
 
       case 'status':
         if (msg.status === 'thinking') {
-          showTyping(msg.message, Boolean(msg.isAgent));
+          showTyping(msg.message, Boolean(msg.isAgent), Boolean(msg.cancellable));
         } else {
           hideTyping();
           if (msg.status === 'error') {
@@ -2114,18 +2199,23 @@
         break;
 
       case 'connectionResult':
+        if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = false;
         if (manageModal.style.display === 'flex') {
           showModalAlert(msg.message, msg.success ? 'success' : 'error');
+          if (msg.success && modalApiKeyInput && modalTargetProvider === msg.provider) {
+            modalApiKeyInput.value = '';
+          }
         } else {
           showGlobalAlert(msg.message, msg.success ? 'success' : 'error');
         }
         break;
 
       case 'modelsUpdated':
-        if (modalTargetProvider === msg.provider || !modalTargetProvider) {
+        if (modalBtnRefreshModels) modalBtnRefreshModels.disabled = false;
+        if (modalTargetProvider && modalTargetProvider === msg.provider) {
           populateModalModels(msg.models, msg.activeModel);
           const count = Array.isArray(msg.models) ? msg.models.length : 0;
-          if (count > 0 && modalStatusAlert && !modalStatusAlert.classList.contains('error')) {
+          if (msg.live === true && count > 0 && modalStatusAlert && !modalStatusAlert.classList.contains('error')) {
             showModalAlert(`Connection verified. ${count} models loaded from ${msg.provider.toUpperCase()}.`, 'success');
           }
         }
@@ -2144,24 +2234,24 @@
         box.innerHTML = `
           <div class="fallback-prompt-header">
             <span style="font-weight: 600; color: var(--danger);">
-              ${headerTitle}
+              ${escapeHtml(headerTitle)}
             </span>
             <span class="badge-status error">Failover Available</span>
           </div>
           <div style="font-size: 11px; color: var(--text-muted);">
-            ${reason}
+            ${escapeHtml(reason || '')}
           </div>
           <div style="background: rgba(0,0,0,0.12); padding: 8px 10px; border-radius: 4px; font-size: 11px;">
             <div style="color: var(--text-muted); margin-bottom: 2px;">Next in priority order:</div>
             <div style="font-weight: 600; display: flex; align-items: center; gap: 6px;">
-              <span>${fallbackProvider.name}</span>
-              <span class="priority-tag">#${fallbackProvider.priority}</span>
-              <span style="color: var(--text-muted); font-weight: 400;">(${fallbackProvider.model})</span>
+              <span>${escapeHtml(fallbackProvider.name || fallbackProvider.id)}</span>
+              <span class="priority-tag">#${escapeHtml(String(fallbackProvider.priority || ''))}</span>
+              <span style="color: var(--text-muted); font-weight: 400;">(${escapeHtml(fallbackProvider.model || '')})</span>
             </div>
           </div>
           <div style="display: flex; gap: 6px;">
             <button class="primary-btn btn-accept-fallback" style="flex: 2;">
-              Switch to ${fallbackProvider.name} & Retry
+              Switch to ${escapeHtml(fallbackProvider.name || fallbackProvider.id)} & Retry
             </button>
             <button class="secondary-btn btn-dismiss-fallback" style="flex: 1;">
               Dismiss
@@ -2193,6 +2283,7 @@
       }
 
       case 'dashboardData':
+        if (msg.requestId && msg.requestId !== dashboardRequestSeq) break;
         renderDashboard(msg.data);
         break;
 
@@ -2212,6 +2303,18 @@
             btn.disabled = true;
           }
         });
+        break;
+      }
+
+      case 'reportSaveFailed': {
+        const btns = messagesContainer ? messagesContainer.querySelectorAll('.btn-save-report') : [];
+        btns.forEach(btn => {
+          if (!msg.taskId || btn.dataset.taskId === msg.taskId) {
+            btn.textContent = 'Save Report';
+            btn.disabled = false;
+          }
+        });
+        showGlobalAlert(msg.message || 'Failed to save report.', 'error');
         break;
       }
     }

@@ -75,7 +75,9 @@ function searchWorkspaceText(workspaceRoot, query, options = {}) {
   const mode = options.mode || 'text';
   const maxMatches = boundedInteger(options.maxMatches, 25, MAX_SEARCH_MATCHES);
   const maxFiles = boundedInteger(options.maxFiles, 250, MAX_SEARCH_FILES);
-  const files = listWorkspaceFiles(workspaceRoot, { maxFiles, signal: options.signal });
+  const files = Array.isArray(options.files)
+    ? options.files.slice(0, maxFiles)
+    : listWorkspaceFiles(workspaceRoot, { maxFiles, signal: options.signal });
   const matches = [];
   const declarationRegex = buildSearchRegex(query.trim(), mode, options.caseSensitive === true);
   const textNeedle = options.caseSensitive === true ? query : query.toLowerCase();

@@ -42,7 +42,7 @@ class OllamaProvider {
       }
     };
 
-    const timeout = config.timeoutMs || 300000; // 5 minutes default for local LLM inference
+    const timeout = config.timeoutMs || 300000;
     let data;
     try {
       data = await httpClient.request(url, {
@@ -54,11 +54,17 @@ class OllamaProvider {
         maxResponseBytes: config.maxResponseBytes
       }, timeout);
     } catch (err) {
-      if (err.message && (err.message.includes('ECONNREFUSED') || err.message.includes('fetch failed'))) {
-        throw new Error(`Cannot reach Ollama at ${this.endpoint}. Please ensure Ollama is running ('ollama serve').`);
+      if (err.message && (err.message.includes('ECONNREFUSED') || err.message.includes('fetch failed') || (err.cause && err.cause.code === 'ECONNREFUSED'))) {
+        const netErr = new Error(`Cannot reach Ollama at ${this.endpoint} (ECONNREFUSED / fetch failed). Please ensure Ollama is running ('ollama serve').`);
+        netErr.code = (err && (err.code || (err.cause && err.cause.code))) || 'ECONNREFUSED';
+        netErr.status = 503;
+        throw netErr;
       }
       if (err.message && (err.message.includes('timed out') || err.status === 408)) {
-        throw new Error(`Ollama request timed out after ${timeout}ms. Local models take longer to load weights and generate tokens on local hardware. Consider using a smaller model (e.g. llama3.2:1b or phi3) or check system resource utilization.`);
+        const timeoutErr = new Error(`Ollama request timed out after ${timeout}ms. Local models take longer to load on CPU hardware — consider using a smaller model (e.g. qwen2.5-coder:1.5b or llama3.2:1b).`);
+        timeoutErr.code = 'ETIMEDOUT';
+        timeoutErr.status = 408;
+        throw timeoutErr;
       }
       throw err;
     }

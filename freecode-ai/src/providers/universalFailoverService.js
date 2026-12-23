@@ -138,7 +138,7 @@ class UniversalFailoverService {
       if (!providerId || !model) return;
       if (excludedProviders.has(providerId)) return;
       const key = `${providerId}:${model}`;
-      if (excludedModels.has(key) || excludedModels.has(model)) return;
+      if (excludedModels.has(key)) return;
       if (seen.has(key)) return;
       if (this.healthMonitor && !this.healthMonitor.isCandidateAvailable(providerId, model)) return;
       seen.add(key);
@@ -227,13 +227,17 @@ class UniversalFailoverService {
     const initialModel = options.initialModel;
     const excludedProviders = new Set(options.excludedProviders || []);
     const excludedModels = new Set(options.excludedModels || []);
-    const maxAttempts = Math.max(1, Number(options.maxAttempts) || 10);
+    const maxAttempts = Math.max(1, Number(options.maxAttempts) || 8);
     const maxSameProviderModels = Number.isFinite(options.maxSameProviderModels) ? options.maxSameProviderModels : 2;
+    const totalDeadlineMs = Number.isFinite(options.totalTimeoutMs) ? options.totalTimeoutMs : 90000;
+    const executionStartedAt = Date.now();
     const sameProviderAttempts = new Map();
     const failures = [];
 
+    const effectiveSkipDiscovery = options.skipDiscovery !== false;
     const candidates = await this.getCandidates(initialProvider, initialModel, {
       ...options,
+      skipDiscovery: effectiveSkipDiscovery,
       excludedProviders,
       excludedModels
     });
@@ -250,6 +254,7 @@ class UniversalFailoverService {
 
     for (const candidate of candidates) {
       if (attempts >= maxAttempts) break;
+      if (Date.now() - executionStartedAt >= totalDeadlineMs) break;
       if (options.signal && options.signal.aborted) break;
       if (excludedProviders.has(candidate.providerId)) continue;
       const modelKey = `${candidate.providerId}:${candidate.model}`;
@@ -329,6 +334,12 @@ class UniversalFailoverService {
         });
       }
 
+      const remainingBudgetMs = totalDeadlineMs - (Date.now() - executionStartedAt);
+      if (remainingBudgetMs <= 500) break;
+      const candidateTimeoutMs = Number.isFinite(options.timeoutMs)
+        ? Math.max(1000, Math.min(options.timeoutMs, remainingBudgetMs))
+        : Math.min(25000, remainingBudgetMs);
+
       try {
         let resultPayload;
         if (typeof options.executor === 'function') {
@@ -342,7 +353,7 @@ class UniversalFailoverService {
             temperature: options.temperature,
             taskType: options.taskType || 'chat',
             signal: options.signal,
-            timeoutMs: options.timeoutMs,
+            timeoutMs: candidateTimeoutMs,
             maxResponseBytes: options.maxResponseBytes
           }, (chunk, accumulated) => {
             emittedChunks = true;
@@ -364,7 +375,7 @@ class UniversalFailoverService {
             temperature: options.temperature,
             taskType: options.taskType || 'chat',
             signal: options.signal,
-            timeoutMs: options.timeoutMs,
+            timeoutMs: candidateTimeoutMs,
             maxResponseBytes: options.maxResponseBytes
           });
         }

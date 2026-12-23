@@ -26,7 +26,9 @@ const FORBIDDEN_FIELDS = new Set([
   'workspaceContent',
   'fileContent',
   'fileContents',
-  'rawFiles'
+  'rawFiles',
+  'relevantFiles',
+  'content'
 ]);
 
 const SECRET_TEXT_PATTERNS = [
@@ -135,8 +137,8 @@ class TaskPersistence {
     try {
       const filePath = this._getStorageFilePath();
       if (!filePath) return;
-      const serialized = JSON.stringify(payload, null, 2);
-      const tmpPath = `${filePath}.tmp`;
+      const serialized = JSON.stringify(payload);
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
       const bakPath = `${filePath}.bak`;
       fs.writeFileSync(tmpPath, serialized, 'utf8');
       if (fs.existsSync(filePath)) {
@@ -150,9 +152,11 @@ class TaskPersistence {
 
   /**
    * Load persisted tasks, normalizing any interrupted executing task safely to PAUSED.
+   * @param {object} [options]
+   * @param {boolean} [options.persistRecovery=true]
    * @returns {Array<object>}
    */
-  loadTasks() {
+  loadTasks(options = {}) {
     let tasks = [];
     if (this._globalState && typeof this._globalState.get === 'function') {
       const raw = this._globalState.get(TASKS_STORAGE_KEY, []);
@@ -195,7 +199,7 @@ class TaskPersistence {
       return task;
     });
 
-    if (changed) {
+    if (changed && options.persistRecovery !== false) {
       this._persistAll(normalized, this.getActiveTaskId()).catch(() => {});
     }
 
@@ -228,7 +232,7 @@ class TaskPersistence {
     }
 
     const sanitizedTask = sanitizeValue(task);
-    const existing = this.loadTasks();
+    const existing = this.loadTasks({ persistRecovery: false });
     const filtered = existing.filter(t => t && t.id !== sanitizedTask.id);
     const updated = [sanitizedTask, ...filtered].slice(0, this.maxTasks);
 

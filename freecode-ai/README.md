@@ -1,7 +1,7 @@
-# 🤖 Laven (FreeCode AI)
+# Laven (FreeCode AI)
 
-> **The Privacy-First, Multi-LLM Autonomous Coding Assistant for Visual Studio Code.**  
-> Completely open-source, written in pure CommonJS JavaScript with zero TypeScript bloat, supporting 11 AI providers, local-first offline inference with Ollama, intelligent API quota reduction, debounced ghost-text code autocomplete, and encrypted credential storage.
+> **Privacy-First, Multi-LLM Autonomous Coding Assistant & Agent for Visual Studio Code.**  
+> Pure CommonJS JavaScript (zero TypeScript), supporting **12 AI providers** (including local Ollama and FreeLLMAPI), a **Stage 01–10 Autonomous Coding Agent** inside one unified Chat UI, **Universal Automatic Provider Failover**, **approval-gated file editing**, **3-mode terminal permissions**, debounced inline autocomplete, and encrypted `SecretStorage`.
 
 ---
 
@@ -9,421 +9,314 @@
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.85.0%2B-blue.svg)](https://code.visualstudio.com/)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-green.svg)](https://nodejs.org/)
 [![JavaScript](https://img.shields.io/badge/Language-CommonJS%20JavaScript-F7DF1E.svg)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
-[![Tests Passing](https://img.shields.io/badge/Tests-100%2B%20Passing-brightgreen.svg)]()
-[![Providers](https://img.shields.io/badge/AI%20Providers-11%20Supported-purple.svg)]()
+[![Providers](https://img.shields.io/badge/AI%20Providers-12%20Supported-purple.svg)]()
+[![Agent Stages](https://img.shields.io/badge/Agent-Stage%2001--10-informational.svg)]()
 
 ---
 
-## 📑 Table of Contents
+## Table of Contents
 
-- [Overview](#-overview)
-- [Why Laven?](#-why-laven)
-- [Key Features](#-key-features)
-  - [1. 11 Supported AI Providers](#1-11-supported-ai-providers)
-  - [2. Smart API Quota Manager & Token Saver](#2-smart-api-quota-manager--token-saver)
-  - [3. Intelligent Inline Code Autocomplete (Ghost Text)](#3-intelligent-inline-code-autocomplete-ghost-text)
-  - [4. Encrypted SecretStorage & Key Protection](#4-encrypted-secretstorage--key-protection)
-  - [5. Status Bar Control Center & QuickPick Menu](#5-status-bar-control-center--quickpick-menu)
-  - [6. Interactive Chat & Code Diagnostics](#6-interactive-chat--code-diagnostics)
-- [System Architecture](#-system-architecture)
-  - [High-Level Data Flow](#high-level-data-flow)
-  - [Directory Structure](#directory-structure)
-- [Getting Started](#-getting-started)
-  - [Prerequisites](#prerequisites)
-  - [Installation & Setup](#installation--setup)
-  - [Configuring API Keys](#configuring-api-keys)
-- [How to Use](#-how-to-use)
-  - [Ghost-Text Autocomplete](#ghost-text-autocomplete)
-  - [Switching Completion Strategies](#switching-completion-strategies)
-  - [Opening the Status Bar QuickPick](#opening-the-status-bar-quickpick)
-  - [Interactive AI Chat](#interactive-ai-chat)
-  - [Code Diagnostics & Error Explanations](#code-diagnostics--error-explanations)
-- [Configuration Reference](#-configuration-reference)
-- [Developer & Contributor Guide](#-developer--contributor-guide)
-  - [Running the Extension Locally (F5 Debugging)](#running-the-extension-locally-f5-debugging)
-  - [Running Automated Tests](#running-automated-tests)
-  - [Packaging the Extension (.vsix)](#packaging-the-extension-vsix)
-- [Contributing](#-contributing)
-- [License](#-license)
+- [Overview](#overview)
+- [Core Architecture (Stage 01–10 Agent)](#core-architecture-stage-0110-agent)
+- [12 Supported AI Providers](#12-supported-ai-providers)
+- [Key Features](#key-features)
+- [Permission & Safety Model](#permission--safety-model)
+- [Recent Bug Fixes & Speed Optimizations](#recent-bug-fixes--speed-optimizations)
+- [Directory Structure](#directory-structure)
+- [Getting Started](#getting-started)
+- [Configuration Reference](#configuration-reference)
+- [Automated Test Suites](#automated-test-suites)
+- [Packaging & Publishing (.vsix)](#packaging--publishing-vsix)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
-## 🌟 Overview
+## Overview
 
-**Laven** (internally published as `freecode-ai`) is an open-source, privacy-conscious AI coding extension for Visual Studio Code. Unlike proprietary extensions that lock you into a single closed ecosystem or silently leak code context to external servers, Laven gives you **100% ownership and control** over your AI development workflow.
+**Laven** (package name: `freecode-ai`) is an open-source, privacy-first VS Code AI coding extension built strictly in **CommonJS JavaScript**. It combines:
 
-With Laven, you can use local models through **Ollama** completely offline, tap into free cloud inference tiers (such as Google Gemini, Groq, NVIDIA NIM, and Cloudflare Workers AI), or connect premium models (such as OpenAI, Mistral, and DeepSeek) — all through a single, unified interface.
-
----
-
-## 💡 Why Laven?
-
-Most AI coding assistants suffer from three critical problems:
-1. **API Rate-Limit Burnout**: Sending requests on every single keystroke triggers HTTP 429 errors within minutes.
-2. **Vendor Lock-in & Privacy Loss**: Your proprietary code is sent to closed cloud endpoints without local fallback or secret sanitization.
-3. **Flaky Credential Management**: Extensions frequently lose, overwrite, or expose API keys during restarts or provider switches.
-
-**Laven solves all three:**
-- **Reduces token consumption by 80–90%** through aggressive 1200ms debouncing, in-memory LRU suggestion caching, single-request concurrency locks, and bounded context windows.
-- **Local-First & Offline Capable**: Zero cloud network packets leave your machine when using Local-Only mode.
-- **Encrypted Secret Storage**: API keys are securely persisted in VS Code's operating-system-level keychain (`SecretStorage`) across multiple namespaces, never deleted unless explicitly requested.
+- **One Unified Chat UI** (no duplicate Agent tabs or separate chat dashboards) that routes ordinary questions directly to Chat and workspace tasks to the Coding Agent.
+- **12 AI Provider Adapters** with encrypted `SecretStorage`, priority ordering, automatic model discovery, cooldowns, circuit breakers, and universal cross-provider failover.
+- **Stage 01–10 Autonomous Coding Agent** capable of project understanding, deep bug investigation, minimal approval-gated patching, terminal execution & repair loops, and automated test verification.
+- **Smart Inline Autocomplete (Ghost Text)** with adaptive debouncing, LRU caching, secret redaction, and local-first/hybrid/cloud quota strategies.
 
 ---
 
-## 🚀 Key Features
+## Core Architecture (Stage 01–10 Agent)
 
-### 1. 11 Supported AI Providers
+Every workspace request runs sequentially through specialized backend roles inside the unified Chat sidebar:
 
-Laven includes custom, lightweight HTTP adapters for 11 AI providers with automatic model discovery and free/paid tier indicators:
+`Planner -> Investigator -> Developer (Stage 03 Approval) -> Tester (Stage 04 Terminal Permission) -> Reviewer -> Documentation`
 
-| Provider | Type | Default Model | Free Tier Available? |
-| :--- | :--- | :--- | :---: |
-| **Ollama** | Local / Offline | `qwen2.5-coder:1.5b` / `codellama` | ✅ Yes (100% Local) |
-| **Google Gemini** | Cloud API | `gemini-1.5-flash` | ✅ Yes (Generous Free Quota) |
-| **Groq** | Cloud Ultra-Fast | `llama-3.3-70b-versatile` | ✅ Yes (Free Tier) |
-| **NVIDIA NIM** | Cloud API | `meta/llama-3.1-8b-instruct` | ✅ Yes (Free Cloud Credits) |
-| **Cloudflare Workers AI** | Cloud Serverless | `@cf/meta/llama-3.1-8b-instruct` | ✅ Yes (Free Daily Quota) |
-| **Cohere** | Cloud API | `command-r` | ✅ Yes (Trial Keys) |
-| **Hugging Face** | Cloud Inference | `meta-llama/Llama-3.2-3B-Instruct`| ✅ Yes (Free Community API) |
-| **OpenRouter** | Multi-Model Gateway | `meta-llama/llama-3.2-3b-instruct:free` | ✅ Yes (Free Models Included) |
-| **Mistral AI** | Cloud API | `mistral-small-latest` | 💳 Paid |
-| **DeepSeek** | Cloud API | `deepseek-chat` | 💳 Paid |
-| **OpenAI** | Cloud API | `gpt-4o-mini` | 💳 Paid |
-
-### 2. Smart API Quota Manager & Token Saver
-
-The **Smart Quota Manager** (`src/quota/smartQuotaManager.js`) enforces intelligent request routing and circuit breaking to prevent API exhaustion:
-
-- **Three Completion Strategies**:
-  - `hybrid` *(Recommended Default)*: First attempts inline generation using local Ollama. If Ollama is offline or times out, it seamlessly falls back to eligible cloud providers in user priority order.
-  - `local`: Pure local inference via Ollama. **Zero cloud network calls are ever made.**
-  - `cloud`: Bypasses local models and strictly routes through your configured cloud providers in priority order.
-- **Real-Time Sliding-Window Velocity Tracking**:
-  - Tracks Requests Per Minute (RPM) and Tokens Per Minute (TPM).
-  - Automatically trips circuit breakers (`CLOSED` → `OPEN` → `HALF_OPEN`) when rate limits approach danger thresholds.
-- **RFC-Compliant Cooldown Extraction**:
-  - Intercepts HTTP 429 status codes, extracts `Retry-After` headers, and automatically cools down the failing provider without blocking the user.
-- **Daily Budget Protections**:
-  - Built-in configurable ceiling (default: 500 requests/day, 200,000 tokens/day) prevents accidental wallet draining.
-
-### 3. Intelligent Inline Code Autocomplete (Ghost Text)
-
-Laven's inline autocomplete engine (`src/autocomplete/inlineProvider.js`) provides GitHub Copilot-style ghost text completions right in your editor:
-
-- **1200ms Adaptive Debounce**: Suspends API requests while you are actively typing. Only dispatches an inference request when you pause, cutting keystroke API spam by over 90%.
-- **Single-Request Document Concurrency**: Uses `AbortController` to immediately abort any pending in-flight request when a new character is typed.
-- **In-Memory LRU Suggestion Cache**: Caches responses with a 60-second TTL. Typing back and forth over familiar lines yields instant sub-millisecond suggestions with 0 network calls and tracks saved tokens.
-- **Context Window Limiter & Secret Redaction**: Gathers a maximum of 1,500 bounded tokens (prefix + suffix) and redacts sensitive environment variables, `.env` patterns, and API keys before dispatching.
-- **Code Fence & Overlap Sanitizer**: Strips markdown backticks, conversational chat intros (`"Here is the code..."`), and leading/trailing line overlaps.
-
-### 4. Encrypted SecretStorage & Key Protection
-
-- API credentials are encrypted and stored via VS Code's native `context.secrets` API (`src/security/secretManager.js`).
-- Backward compatible with legacy and modern namespace prefixes: `freecode-ai.apiKey.*`, `freecodeAI.apiKey.*`, and `laven.apiKey.*`.
-- **Key Safety Guarantee**: API keys are **never** cleared or overwritten when accepting/rejecting suggestions, switching providers, changing models, encountering HTTP 429 errors, or reloading VS Code.
-
-### 5. Status Bar Control Center & QuickPick Menu
-
-- **Native Status Bar**: Displays current mode, provider, and active model:
-  `$(sparkle) Laven [Hybrid]: ollama (qwen2.5-coder:1.5b)`
-- **Rich Honest Markdown Tooltip**: Hovering over the status bar reveals real-time metrics:
-  - Active completion strategy (`hybrid`, `local`, `cloud`).
-  - Request velocity (current RPM / TPM).
-  - Cooldown states and circuit breaker health.
-  - Cache hit ratio and total tokens saved.
-- **Interactive QuickPick Menu** (Click the status bar or run `Laven: Open Provider Menu`):
-  - 🔄 Switch Completion Strategy (Hybrid / Local Only / Cloud Only).
-  - ⚡ Select Active AI Provider.
-  - 🧹 Clear Suggestion Cache.
-  - ⏳ Reset Rate Limit Cooldowns.
-  - ⚙️ Configure API Keys.
-
-### 6. Interactive Chat & Code Diagnostics
-
-- **Webview Chat Sidebar**: Interactive natural language assistant for asking code questions, explaining algorithms, and generating new files.
-- **Inline Error Explanations**: Diagnostic manager that detects compiler errors and linter warnings, offering one-click AI explanations and targeted code patches.
-
----
-
-## 🏗️ System Architecture
+| Stage | Capability | Key Modules |
+| :--- | :--- | :--- |
+| **Stage 01** | Agent Controller, State Machine, Persistence & Unified Chat Routing | `src/agent/agentController.js`, `agentStates.js`, `intentRouter.js`, `taskPersistence.js`, `planner.js` |
+| **Stage 02** | Read-Only Workspace Investigation, Search & Redaction | `src/agent/tools/fileTools.js`, `searchTools.js` |
+| **Stage 03** | Approval-Gated Minimal Patch Editing, Diff Previews & Syntax Validation | `src/agent/tools/editTools.js`, `codeValidator.js`, `permissionManager.js` |
+| **Stage 04** | Terminal Engine, 3 Permission Modes, Long-Running Process & Autonomous Recovery Loop | `src/agent/tools/terminalTools.js`, `commandPolicy.js`, `executionLoop.js`, `recoveryEngine.js`, `executionGraph.js`, `workspaceContextManager.js` |
+| **Stage 05** | Universal Provider Failover & Health Monitoring (Task-Scoped, Non-Destructive) | `src/providers/universalFailoverService.js`, `providerHealthMonitor.js`, `src/usage/limitTracker.js` |
+| **Stage 07** | Complete Project Understanding Engine (Discovery, Manifests, Dependency Graph, Architecture) | `src/agent/understanding/*` |
+| **Stage 08** | Deep Bug Investigation & Evidence-Based Root Cause Analysis (Read-Only) | `src/agent/investigation/*` |
+| **Stage 09** | Intelligent Implementation & Bounded Autonomous Repair | `src/agent/agentController.js`, `src/agent/roles/agentRoles.js`, `src/agent/executionLoop.js` |
+| **Stage 10** | Automated Testing & Bug Verification (`TEST -> ANALYSE -> FIX -> RETEST -> REGRESSION -> VERIFY`) | `src/agent/testing/testDiscovery.js`, `testResultParser.js`, `testFailureAnalyzer.js`, `taskVerificationRecord.js`, `testVerificationEngine.js` |
 
 ### High-Level Data Flow
 
-```
-   ┌─────────────────────────────────────────────────────────────┐
-   │                   VS Code Editor / User                     │
-   └───────────────┬─────────────────────────────▲───────────────┘
-                   │                             │
-    [Typing / FIM] │ (1200ms Debounce)           │ Ghost Text Suggestion
-                   ▼                             │
-   ┌───────────────────────────────┐             │
-   │  InlineCompletionProvider     │             │
-   │  - AbortController Lock       │             │
-   │  - Secret Redactor            │             │
-   │  - LRU Cache (60s TTL)        │─────────────┘ (Cache Hit -> 0 Network Calls)
-   └───────────────┬───────────────┘
-                   │ Cache Miss
-                   ▼
-   ┌───────────────────────────────┐
-   │     Smart Quota Manager       │
-   │  - Strategy Router            │
-   │  - Sliding Window RPM/TPM     │
-   │  - Circuit Breakers           │
-   └───────┬───────────────┬───────┘
-           │               │
-  [Hybrid / Local]         │ [Cloud Fallback / Priority]
-           ▼               ▼
-   ┌───────────────┐ ┌───────────────────────────────────────────┐
-   │ Local Ollama  │ │        Cloud AI Provider Adapters         │
-   │ (Offline FIM) │ │ Gemini | Groq | NVIDIA | Cloudflare | etc │
-   └───────────────┘ └─────────────────────┬─────────────────────┘
-                                           │
-                                           ▼
-                             ┌───────────────────────────┐
-                             │    VS Code SecretStorage  │
-                             │ (OS Encrypted API Keys)   │
-                             └───────────────────────────┘
+```text
+VS Code Editor / Unified Laven Chat UI
+  ├── Inline Typing ──► InlineCompletionProvider (150ms debounce, LRU cache, secret redaction)
+  └── Chat / Agent  ──► ChatProvider ──► IntentRouter (0 LLM calls)
+                            ├── CHAT  ──► ChatController ──► ModelRouter ──► UniversalFailoverService
+                            └── AGENT ──► AgentController (Planner -> Investigator -> Developer -> Tester -> Reviewer)
+                                                ├── Stage 03 file_edit approval gate (always required)
+                                                ├── Stage 04 terminal permission gate (Manual / Workspace Auto / Full Access)
+                                                ├── Stage 07/08 cached project & bug intelligence
+                                                └── Stage 10 targeted-first test discovery & verification
+                                                                  │
+                                                                  ▼
+                                                 12 Provider Adapters + SecretStorage
 ```
 
-### Directory Structure
+---
+
+## 12 Supported AI Providers
+
+| # | Provider | Type | Default / Example Model | Free Tier |
+| :-: | :--- | :--- | :--- | :---: |
+| 1 | **FreeLLMAPI** | Local Gateway (`http://127.0.0.1:31415/v1`) | `auto` / `auto:fast` / `auto:smart` | Yes (Local Router) |
+| 2 | **Google Gemini** | Cloud API | `gemini-1.5-flash` | Yes |
+| 3 | **Groq** | Cloud Ultra-Fast | `llama-3.3-70b-versatile` | Yes |
+| 4 | **OpenRouter** | Multi-Model Gateway | `meta-llama/llama-3.3-70b-instruct:free` | Yes (Free Models) |
+| 5 | **Mistral AI** | Cloud API | `codestral-latest` / `mistral-small-latest` | Paid / Tiered |
+| 6 | **Cohere** | Cloud API | `command-r-plus` / `command-r` | Yes (Trial Keys) |
+| 7 | **Cloudflare Workers AI** | Cloud Serverless | `@cf/meta/llama-3.1-8b-instruct` | Yes |
+| 8 | **Ollama** | Local / Offline (`http://127.0.0.1:11434`) | `qwen2.5-coder:1.5b` | Yes (100% Local) |
+| 9 | **NVIDIA NIM** | Cloud API | `meta/llama-3.3-70b-instruct` | Yes (Credits) |
+| 10 | **DeepSeek** | Cloud API | `deepseek-chat` | Paid |
+| 11 | **Hugging Face** | Cloud Inference | `meta-llama/Llama-3.2-3B-Instruct` | Yes |
+| 12 | **OpenAI** | Cloud API | `gpt-4o-mini` | Paid |
+
+All API keys are encrypted in VS Code `SecretStorage` (`src/security/secretManager.js`). Legacy and modern namespaces (`freecode-ai.apiKey.*`, `freecodeAI.apiKey.*`, `laven.apiKey.*`) are read cleanly and all three are removed on explicit provider deletion.
+
+---
+
+## Key Features
+
+### Smart Quota Manager & Universal Failover
+- **Strategies**: `hybrid` (local-first Ollama with cloud fallback), `local` (offline-only, zero cloud calls), `cloud` (cloud providers in priority order).
+- **Task-Scoped Failover**: `UniversalFailoverService` switches compatible models/providers on `INVALID_API_KEY`, `429`, `5xx`, `TIMEOUT`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, or `MALFORMED_RESPONSE` without mutating the user's globally selected provider.
+- **Health Monitoring & Circuit Breakers**: Tracks RPM/TPM velocity, honors `Retry-After` headers (including `ms` and `XmYs` formats), skips cooldown on `CONTEXT_TOO_LARGE`, and resets cooldowns/circuit breakers/health monitors when users update keys or click **Reset Rate Limits**.
+
+### Inline Code Autocomplete (Ghost Text)
+- Adaptive **150ms** default debounce (configurable `0–200ms`), `AbortController` concurrency locks, **60s LRU cache**, **800** bounded input tokens, **48** max output tokens, secret redaction, and markdown/overlap stripping.
+
+### Status Bar Control Center & QuickPick
+- Shows active strategy, provider, model, velocity load, cooldown state, cache hit ratio, and saved tokens.
+- One-click actions: switch strategy (`hybrid`/`local`/`cloud`), switch active provider, toggle inline completions, clear cache, reset cooldowns, and open dashboard/settings.
+
+---
+
+## Permission & Safety Model
+
+Terminal execution permissions and code-edit approvals are **strictly separated**:
+
+- **Stage 03 File Edits (`file_edit`)**: Always require explicit user approval with diff preview, line-range validation, syntax validation, and post-apply hash verification — even when terminal access is set to Full Access.
+- **Stage 04 Terminal Modes**:
+  - **Manual**: Every terminal command asks for approval.
+  - **Workspace Auto**: Safe allowlisted workspace commands run automatically; risky, install, destructive, or out-of-workspace commands ask for approval.
+  - **Full Access**: Normal OS commands run without repeated prompts; critical destructive operations (recursive/permanent delete, destructive Git, credential exports, admin/system changes, untrusted scripts) always stay gated/blocked.
+- **Read-Only Safety**: Sensitive files (`.env*`, credentials, keys), binaries, symlinks escaping workspace, `node_modules`, `.git`, and build directories are excluded/redacted.
+- **Command Validation**: Natural-language sentences are rejected before `spawn`, and executables are resolved safely across Windows/macOS/Linux shells.
+
+---
+
+## Recent Bug Fixes & Speed Optimizations
+
+Before UI redesign and marketplace packaging, a full audit across UI, providers, router, HTTP client, and Stage 01–10 agent modules resolved the following issues:
+
+### Provider Section & UI Fixes
+- **Priority Overflow (OpenAI #12)**: Added `Priority 12 (Lowest)` to `#modal-priority-select` so OpenAI priority `12` no longer saves as `0` and outranks Priority `1`.
+- **Honest Connection Verification**: Added `fetchModelsWithMeta()` returning `{ models, live }` and emitted `live` on `modelsUpdated` so the modal only reports `"Connection verified"` on a live response.
+- **Selection Mode & Endpoint Persistence**: Preserved `selectionMode`, `endpoint` clearing, and `priority` cleanly across `saveApiKey`, `saveEndpoint`, `saveAndTestConnection`, and `handleSelectModel`.
+- **Unconfigured Provider Guard**: Changing priority on unconfigured Ollama no longer marks Ollama as configured; `#modal-btn-remove` is hidden when unconfigured.
+- **Global Alerts & Stale Guards**: Moved `#global-provider-alert` below `<nav class="tab-bar">` so alerts display on every tab; added `dashboardRequestSeq` race guard, `preserveTab` on session delete, HTML escaping in provider cards/streaming/fallback alerts, copy/insert button timer safety, and `sendMessage` disabled guard.
+- **Status Bar & Streaming Sync**: Wired `statusBarManager` updates across provider/model/key/reset changes; stopped `messageAdded` user echo and `messageDelta` from prematurely hiding typing/re-enabling Send; fixed duplicate user messages in `sendMessageStream()` for non-FreeLLMAPI providers.
+- **HTTP & Adapter Correctness**: Checked `if (!response.ok)` before `JSON.parse()` in `httpClient.js` (preserving real 401/403/429/503 statuses and headers); omitted `Content-Type` on `GET`/`HEAD`; deleted all 3 secret key prefixes in `deleteApiKey()`; fixed Cloudflare `/accounts/<id>` parsing; forwarded `temperature`/`max_tokens` in Cloudflare/Cohere; stripped Gemini `thought: true` fallback leakage; classified offline Ollama as `NETWORK_ERROR` with cooldown; reclassified `CANCELLED`/`499` cleanly and HTTP `402` as `QUOTA_EXHAUSTED` in `limitTracker.js`.
+- **Reset & Recovery**: Added `ProviderHealthMonitor.recheckProvider()`/`clearAll()` and `SmartQuotaManager.resetCircuitBreakers()` wired into key updates, test connections, and rate-limit resets.
+- **UI Safety**: Fixed `openReportFile` path-prefix traversal check, `reportSaveFailed` feedback, `Allow Task` terminal approval button, `.permission-mode-menu` opaque theme background, and `.header-btn-group` spacing.
+
+### Agent Correctness & Latency Optimizations
+- **Faster Model Routing & Discovery**:
+  - `ModelRouter.route()` skips live FreeLLMAPI `/models` fetches in `auto` mode and routes simple/inline tasks to `auto:fast`, default chat tasks to `auto`, and agent/complex tasks to `auto:smart` (with automatic `auto:smart -> auto` downgrade on timeout or parse error).
+  - `ModelDiscovery` added **120s positive cache**, **20s negative cache**, trimmed cache keys, **2.5s** local FreeLLMAPI loopback timeout, and `5 MB` response cap for OpenRouter/HuggingFace.
+  - Lowered stalled FreeLLMAPI timeouts: `getUsage 15s -> 4s`, `complete 90s -> 45s`, `completeStream 45s -> 30s`; Ollama keeps the 300s local-CPU default timeout while failing offline `ECONNREFUSED` immediately with `NETWORK_ERROR` cooldown.
+  - `UniversalFailoverService` skips live discovery during failover by default, enforces `maxAttempts = 8` and `90s` wall-clock deadline, and fixes `excludedModels` bare-vs-qualified matching.
+- **Faster Agent Execution & Indexing**:
+  - Shared `ProjectUnderstandingEngine` instance passed into `TesterRole` and `TestVerificationEngine` (no duplicate full-repo scan per task).
+  - Single bounded `fs.openSync`/`fs.readSync` read and single signal extraction pass in `ProjectUnderstandingEngine.analyze()`.
+  - Pre-scanned `allFiles` passed to `searchTools.searchWorkspaceText()` inside `InvestigatorRole`.
+  - Cached Python binary lookup (skipping Windows Store `9009` stub) in `codeValidator.js` and negative/shared `__python__` cache in `terminalTools.js`.
+  - Disk-config cache with mtime check in `ProviderManager`; unique `.tmp` atomic writes, compact JSON, and forbidden `relevantFiles`/`content` stripping in `TaskPersistence`; SHA-256 cache filenames in `AgentController` (preventing `C:\Users\...` collisions).
+  - Stage 10 skips redundant full-suite `npm test` on localized single-file edits when targeted tests already exist (while still running full suites on explicit run/test requests or when no targeted test exists).
+  - Narrowed `DeveloperRole` `isScaffoldOrCreate` so single-file edits keep smaller context windows (`8k chars / 3 files` vs `14k / 8`).
+- **Agent Correctness & Safety**:
+  - Fixed `VerificationEngine.verifySyntax()` positional argument call to `validateProposedFileContent(...)`.
+  - Fixed `ReviewerRole` to consume Stage 10 `verificationRecord` so denied/blocked/unverified checks cannot produce false `COMPLETED` status.
+  - Preserved earlier Stage 10 failure/denied/blocked runs instead of overwriting `testResult` with a later run.
+  - Scoped `executionLoop.js` `npm/pnpm/yarn install` prepending away from pure Python tasks and fixed `pip install -r requirements.txt` check.
+  - Tightened `testDiscovery.js` and `projectKnowledgeGraph.js` basename matching to delimited tokens and avoided unrelated `freecode-ai/package.json` discovery.
+  - Tightened `intentRouter.js` parenthesization, `COMPLETED`/`CANCELLED` anaphoric matching, and conversational `"explain how to fix <file>"` routing.
+  - Added `EMPTY_PLAN_RESPONSE` code/stage in `planner.js`, avoided cooldown pollution on local parse errors, kept failover task-scoped, validated scaffold continuation paths with `resolveSafeWorkspacePath`, preserved `pausedPendingApproval` across `pauseTask`/`resumeTask`, and hardened `commandPolicy.js` `--flag=path` inspection.
+
+---
+
+## Directory Structure
 
 ```text
-vs-code-ai-extention/
-├── freecode-ai/                    # Extension root directory
-│   ├── media/                      # Icons, styling, and webview assets
-│   │   ├── icon.svg
-│   │   └── styles.css
-│   ├── src/                        # 100% Pure CommonJS JavaScript Source
-│   │   ├── agent/                  # Multi-step tool & planner foundations
-│   │   ├── autocomplete/           # Ghost-text autocomplete engine
-│   │   │   ├── cacheManager.js     # In-memory LRU cache with TTL
-│   │   │   ├── contextCollector.js # Context window bounding & secret redaction
-│   │   │   ├── inlineProvider.js   # Debounced inline completion provider
-│   │   │   ├── promptBuilder.js    # FIM and chat prompt formatters
-│   │   │   └── suggestionParser.js # Markdown fence & line overlap trimmer
-│   │   ├── chat/                   # Sidebar conversation & prompt controllers
-│   │   ├── config/                 # Default models, registry & settings
-│   │   ├── diagnostics/            # Linter & error explanation generator
-│   │   ├── providers/              # 11 Custom HTTP Provider Adapters
-│   │   │   ├── cloudflareProvider.js
-│   │   │   ├── cohereProvider.js
-│   │   │   ├── deepseekProvider.js
-│   │   │   ├── geminiProvider.js
-│   │   │   ├── groqProvider.js
-│   │   │   ├── huggingfaceProvider.js
-│   │   │   ├── mistralProvider.js
-│   │   │   ├── modelDiscovery.js   # Live remote model fetcher
-│   │   │   ├── nvidiaProvider.js
-│   │   │   ├── ollamaProvider.js   # Local offline runner
-│   │   │   ├── openaiProvider.js
-│   │   │   ├── openrouterProvider.js
-│   │   │   ├── providerFactory.js
-│   │   │   └── providerManager.js
-│   │   ├── quota/                  # API Quota Optimization Engine
-│   │   │   └── smartQuotaManager.js# Hybrid strategy & circuit breaker
-│   │   ├── router/                 # Fallback routing & error classification
-│   │   │   ├── cooldownManager.js
-│   │   │   ├── errorClassifier.js
-│   │   │   ├── fallbackManager.js
-│   │   │   └── modelRouter.js
-│   │   ├── security/               # SecretStorage & API key encryption
-│   │   │   └── secretManager.js
-│   │   ├── statusbar/              # Native VS Code status bar & quick pick
-│   │   │   ├── providerQuickPick.js
-│   │   │   ├── statusBarManager.js
-│   │   │   └── usageDisplay.js
-│   │   ├── ui/                     # Webview providers & HTML UI
-│   │   ├── usage/                  # Velocity limit tracking & metrics
-│   │   │   ├── limitTracker.js
-│   │   │   ├── usageStorage.js
-│   │   │   └── usageTracker.js
-│   │   ├── utils/                  # HTTP client, logger & file utils
-│   │   └── extension.js            # Main VS Code extension entry point
-│   ├── test/                       # Comprehensive Automated Test Suites
-│   │   ├── autocomplete.test.js
-│   │   ├── day1.test.js
-│   │   ├── day2Ui.test.js
-│   │   ├── diagnostics.test.js
-│   │   ├── multiProvider.test.js
-│   │   ├── newProviders.test.js
-│   │   ├── providers.test.js
-│   │   ├── quotaAndInline.test.js  # 30 Quota, cache & inline tests
-│   │   ├── router.test.js
-│   │   └── upgrade.test.js
-│   ├── package.json                # Extension manifest & configuration specs
-│   └── README.md
-├── CONTRIBUTING.md                 # Contributor guidelines
-└── README.md                       # Master repository documentation
+freecode-ai/
+├── media/                          # Extension icon and static assets
+├── src/
+│   ├── agent/                      # Stage 01–10 Autonomous Coding Agent
+│   │   ├── agentController.js      # Orchestrator & state pipeline
+│   │   ├── agentStates.js          # Lifecycle states & transitions
+│   │   ├── executionGraph.js       # Dependency-aware task DAG
+│   │   ├── executionLoop.js        # Stage 04 autonomous command/repair loop
+│   │   ├── intentRouter.js         # Zero-LLM chat vs agent intent routing
+│   │   ├── permissionManager.js    # File approval & 3-mode terminal gates
+│   │   ├── planner.js              # Task decomposition & fast-path plans
+│   │   ├── recoveryEngine.js       # Retry/loop budgets & error classification
+│   │   ├── reportGenerator.js      # Concise sanitized Chat & disk reports
+│   │   ├── taskPersistence.js      # Atomic checkpointed state storage
+│   │   ├── toolRegistry.js         # Policy-gated tool registry
+│   │   ├── verificationEngine.js   # Syntax & deterministic checks
+│   │   ├── workspaceContextManager.js
+│   │   ├── investigation/          # Stage 08 Deep Bug Investigation
+│   │   ├── roles/agentRoles.js     # Planner, Investigator, Developer, Tester, Reviewer, Docs
+│   │   ├── testing/                # Stage 10 Test Discovery, Parsing, RCA & Verification
+│   │   ├── tools/                  # fileTools, searchTools, editTools, terminalTools, codeValidator, commandPolicy, testRunner
+│   │   └── understanding/          # Stage 07 Project Understanding Engine
+│   ├── autocomplete/               # Inline ghost-text engine & LRU cache
+│   ├── chat/                       # ChatController, MessageManager, PromptBuilder
+│   ├── config/                     # Provider metadata, defaults & modelRegistry
+│   ├── diagnostics/                # Inline error explanations
+│   ├── providers/                  # 12 HTTP adapters, ModelDiscovery, UniversalFailoverService, HealthMonitor
+│   ├── quota/                      # SmartQuotaManager & circuit breakers
+│   ├── router/                     # ModelRouter, FallbackManager, CooldownManager
+│   ├── security/                   # Encrypted SecretManager (3-namespace compat)
+│   ├── statusbar/                  # StatusBarManager, QuickPick, UsageDisplay
+│   ├── ui/                         # ChatProvider, SidebarProvider & webview (HTML/CSS/JS)
+│   ├── usage/                      # LimitTracker, UsageTracker, UsageStorage
+│   ├── utils/                      # httpClient, logger & helpers
+│   └── extension.js                # VS Code entry point
+├── test/                           # Automated test suites (26+ scripts)
+├── package.json
+└── README.md
 ```
 
 ---
 
-## 🛠️ Getting Started
+## Getting Started
 
 ### Prerequisites
+- Visual Studio Code `1.85.0+`
+- Node.js `18.0.0+`
+- *(Optional local engines)* [Ollama](https://ollama.ai/) (`http://127.0.0.1:11434`) and/or FreeLLMAPI (`http://127.0.0.1:31415/v1`)
 
-- [Visual Studio Code](https://code.visualstudio.com/) version `1.85.0` or higher.
-- [Node.js](https://nodejs.org/) version `18.0.0` or higher.
-- *(Optional for offline mode)* [Ollama](https://ollama.ai/) installed and running locally.
-
-### Installation & Setup
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/Naveen-gale/vs-code-ai-extention.git
-   cd vs-code-ai-extention/freecode-ai
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Verify the installation by running the test suite:**
-   ```bash
-   npm test
-   ```
-   All test suites should pass with 100% success.
-
-### Configuring API Keys
-
-You can add API keys through either the VS Code Command Palette or the Status Bar:
-
-1. Press `Ctrl+Shift+P` (or `Cmd+Shift+P` on macOS).
-2. Type `FreeCode AI: Set Provider API Key` and select the provider (e.g. Gemini, Groq, NVIDIA, OpenAI).
-3. Paste your API key. It will be encrypted immediately into VS Code's `SecretStorage`.
-
-*To use Local Ollama:*  
-Simply install Ollama, pull your preferred coding model (e.g. `ollama pull qwen2.5-coder:1.5b`), and start the Ollama server (`ollama serve`). Laven connects to `http://127.0.0.1:11434` automatically with no API keys required!
+### Local Setup & F5 Debugging
+```bash
+git clone https://github.com/Naveen-gale/vs-code-ai-extention.git
+cd vs-code-ai-extention/freecode-ai
+npm install
+npm test
+```
+Press **`F5`** in VS Code (configuration: **"Launch FreeCode AI Extension"**) to open an Extension Development Host window.
 
 ---
 
-## 📖 How to Use
+## Configuration Reference
 
-### Ghost-Text Autocomplete
-
-As you edit code in any language file:
-- Simply type normally. When you pause for **1200ms**, Laven analyzes the surrounding context (prefix and suffix) and renders gray ghost text ahead of your cursor.
-- Press **`Tab`** to accept the suggestion.
-- Press **`Esc`** or continue typing to reject the suggestion.
-
-### Switching Completion Strategies
-
-Click the **Laven status bar item** at the bottom-right of VS Code, or run `Laven: Switch Completion Mode` from the command palette:
-- **`hybrid`**: Uses local Ollama first; automatically falls back to cloud providers if Ollama is unreachable.
-- **`local`**: Offline-only; never touches the internet.
-- **`cloud`**: Uses your configured cloud providers according to your manual priority settings.
-
-### Opening the Status Bar QuickPick
-
-Click `$(sparkle) Laven [Hybrid]...` in the bottom status bar to open the quick action menu:
-- Select and activate any of the 11 AI providers.
-- Toggle inline completions on or off.
-- Clear the in-memory suggestion cache.
-- Reset rate-limit cooldown timers.
-
-### Interactive AI Chat
-
-1. Click the **FreeCode AI / Laven icon** in the VS Code Activity Bar (left sidebar).
-2. Ask programming questions as usual. Workspace requests such as "understand my project" or "find the login bug" are investigated through the same Chat composer.
-3. Switch models on the fly using the provider dropdown at the top of the chat panel.
-
-Workspace investigation is selective and read-only: Laven lists and searches relevant source files, then sends bounded, redacted excerpts to the configured provider for a summary. Ordinary programming questions do not trigger a workspace scan. Secret files, generated/dependency directories, binary files, and paths outside the active workspace are excluded. This stage does not edit files or run commands; when a request needs implementation, Chat reports that investigation is complete and implementation is a later-stage operation.
-
-### Code Diagnostics & Error Explanations
-
-Whenever your editor highlights a syntax or runtime error:
-- Hover over the error and click **Explain with Laven**, or trigger diagnostics from the command palette.
-- Laven analyzes the compiler diagnostic and generates a targeted explanation and fix.
-
----
-
-## ⚙️ Configuration Reference
-
-All settings can be configured via VS Code `settings.json` or through the Settings UI under `Extensions -> Laven`:
+Actual defaults from `freecode-ai/package.json`:
 
 | Setting | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
-| `laven.inline.enabled` | `boolean` | `true` | Enable or disable intelligent inline code completions. |
-| `laven.inline.completionMode` | `string` | `"hybrid"` | Completion strategy: `"hybrid"`, `"local"`, or `"cloud"`. |
-| `laven.inline.localFirst` | `boolean` | `true` | Prefer local Ollama inference before cloud provider quotas. |
-| `laven.inline.localOnly` | `boolean` | `false` | Enforce local-only inference; zero requests sent to cloud. |
-| `laven.inline.cloudFallbackEnabled` | `boolean` | `true` | Allow falling back to cloud providers when Ollama is offline. |
-| `laven.inline.debounceMs` | `number` | `1200` | Keystroke pause duration (ms) before sending inline requests. |
-| `laven.inline.maxInputTokens` | `number` | `1500` | Bounded token limit for context window to save quota. |
-| `laven.inline.maxOutputTokens` | `number` | `96` | Maximum generated tokens for inline suggestions. |
-| `laven.inline.cacheEnabled` | `boolean` | `true` | Enable in-memory LRU suggestion caching. |
-| `laven.inline.cacheTtlMs` | `number` | `60000` | Cache time-to-live in milliseconds (default: 60 seconds). |
-| `laven.inline.maxRequestsPerMinute` | `number` | `30` | Safety rate-limit protection ceiling for requests per minute. |
-| `laven.inline.dailyRequestBudget` | `number` | `500` | Local daily request budget limit. |
-| `laven.inline.maxEstimatedTokensPerDay`| `number` | `200000` | Local daily estimated token ceiling. |
-| `laven.providers.cooldownEnabled` | `boolean` | `true` | Enforce automatic cooldown periods on HTTP 429 rate limits. |
+| `laven.inline.enabled` | `boolean` | `true` | Enable inline ghost-text completions. |
+| `laven.inline.completionMode` | `string` | `"hybrid"` | `"hybrid"`, `"local"`, or `"cloud"`. |
+| `laven.inline.localFirst` | `boolean` | `true` | Prefer local Ollama before cloud quotas. |
+| `laven.inline.localOnly` | `boolean` | `false` | Offline local-only mode (zero cloud calls). |
+| `laven.inline.cloudFallbackEnabled` | `boolean` | `true` | Fall back to cloud when Ollama is unavailable. |
+| `laven.inline.debounceMs` | `number` | `150` | Typing pause before inline request (`0–200 ms`). |
+| `laven.inline.maxInputTokens` | `number` | `800` | Max bounded inline input tokens. |
+| `laven.inline.maxOutputTokens` | `number` | `48` | Max inline output tokens. |
+| `laven.inline.cacheEnabled` | `boolean` | `true` | Enable LRU suggestion caching. |
+| `laven.inline.cacheTtlMs` | `number` | `60000` | Cache TTL in ms. |
+| `laven.inline.maxConcurrentRequests` | `number` | `2` | Max concurrent inline requests. |
+| `laven.inline.maxRequestsPerMinute` | `number` | `30` | Local RPM ceiling. |
+| `laven.inline.dailyRequestBudget` | `number` | `500` | Local daily request budget. |
+| `laven.inline.maxEstimatedTokensPerDay` | `number` | `200000` | Local daily estimated token ceiling. |
+| `laven.providers.cooldownEnabled` | `boolean` | `true` | Enforce automatic HTTP 429 cooldowns. |
 
 ---
 
-## 💻 Developer & Contributor Guide
+## Automated Test Suites
 
-We welcome contributions from open-source developers worldwide!
-
-### Running the Extension Locally (F5 Debugging)
-
-1. Open the project folder in VS Code:
-   ```bash
-   code .
-   ```
-2. Navigate to the Run & Debug view (`Ctrl+Shift+D` or `Cmd+Shift+D`).
-3. Select **"Launch FreeCode AI Extension"** from the debug dropdown.
-4. Press **`F5`**. A new **Extension Development Host** window will open with Laven active and loaded from your local source code.
-5. Set breakpoints anywhere in `src/` to step through execution.
-
-### Manual Stage 09 Check
-
-1. In the Extension Development Host, open a separate, empty folder (do not use this extension repository as the test workspace).
-2. Open the existing Laven Chat sidebar and ask: `Develop a simple bank management system in this workspace.`
-3. Review the proposed plan and file diff, then approve the file changes. Laven should create a small local project with account creation, deposits, withdrawals, balances, transaction history, validation, and tests.
-4. Approve ordinary terminal commands when prompted (or explicitly select full terminal access). Laven will run the detected checks, repair bounded failures when possible, and finish with a concise result.
-
-This is an educational local demonstration only: it must not connect to financial services or handle real money.
-
-### Running Automated Tests
-
-Laven features a comprehensive test suite covering all modules, providers, SecretStorage encryption, cache eviction, and quota limits:
+Run all suites from `freecode-ai/`:
 
 ```bash
-cd freecode-ai
 npm test
 ```
 
-The test runner will sequentially execute:
-1. `day1.test.js`: Core extension activation, sidebar registration, commands.
-2. `upgrade.test.js`: SecretManager, ModelRegistry, LimitTracker, UsageTracker.
-3. `multiProvider.test.js`: Independent provider key isolation & switching.
-4. `day2Ui.test.js`: Webview UI, rate-limit reset, and modal events.
-5. `newProviders.test.js`: 11 provider adapters, live discovery, NVIDIA NIM, DeepSeek, Cloudflare.
-6. `autocomplete.test.js`: FIM formatting, overlap parsing, and token budgeting.
-7. `quotaAndInline.test.js`: 30 quota manager, hybrid routing, cache, and SecretStorage survival tests.
-8. `workspaceInvestigator.test.js`: Read-only listing, search, redaction, path safety, caching, cancellation, and Chat integration.
+The `package.json` `"test"` script executes **26 sequential suites**:
+1. `day1.test.js` — Activation, sidebar registration, core commands
+2. `upgrade.test.js` — SecretManager, ModelRegistry, LimitTracker, UsageTracker
+3. `multiProvider.test.js` — Multi-provider isolation & switching
+4. `day2Ui.test.js` — Webview UI, modals, rate-limit reset
+5. `newProviders.test.js` — Cloud provider adapters & discovery
+6. `autocomplete.test.js` — FIM formatting, overlap parsing, token budgets
+7. `quotaAndInline.test.js` — Quota manager, hybrid routing, cache & key survival
+8. `freeLLMAPI.test.js` — FreeLLMAPI adapter, endpoints & routing
+9. `chatUiOutput.test.js` — Chat rendering & message output formatting
+10. `chatHistory.test.js` — Session persistence & switching
+11. `agentStage01.test.js` — Agent controller, state machine & planner
+12. `unifiedAgentChat.test.js` — Unified Chat intent routing
+13. `workspaceInvestigator.test.js` — Stage 02 read-only investigation & safety
+14. `stage03FileEditing.test.js` — Stage 03 patch generation, diffs & approvals
+15. `stage03ErrorAndContinuity.test.js` — Error classification & task continuity
+16. `stage03Overhaul.test.js` — Stage 03 targeted edit overhaul
+17. `stage04TerminalAndLoop.test.js` — Stage 04 terminal engine & loops
+18. `stage04AuditAndE2E.test.js` — Stage 04 permissions & E2E checks
+19. `stage04AutonomousEngine.test.js` — Execution graph, checkpoints, recovery
+20. `failover.test.js` — Provider failover routing
+21. `universalFailover.test.js` — Universal model & provider failover
+22. `stage05FailoverAndGuard.test.js` — Command guards & wrong-file protection
+23. `stage07ProjectUnderstanding.test.js` — Stage 07 discovery, manifests & graph
+24. `stage08BugInvestigation.test.js` — Stage 08 read-only RCA & evidence
+25. `stage09IntelligentImplementation.test.js` — Stage 09 implementation & repair
+26. `stage10AutomatedTesting.test.js` — Stage 10 test discovery, repair & verification
 
-### Packaging the Extension (.vsix)
-
-To package Laven into an installable `.vsix` file:
-```bash
-cd freecode-ai
-npx @vscode/vsce package
-```
-This produces a `laven-0.1.0.vsix` file which can be installed in any VS Code instance via `Extensions: Install from VSIX...`.
+*(Plus additional targeted regression checks in `test/finalBugFixesAndLatency.test.js`.)*
 
 ---
 
-## 🤝 Contributing
+## Packaging & Publishing (.vsix)
 
-Please see our [CONTRIBUTING.md](CONTRIBUTING.md) guide for full details on:
-- Architecture contracts and coding conventions (**Pure CommonJS JavaScript only; no TypeScript**).
-- Step-by-step instructions for adding a new AI provider adapter.
-- Pull request submission workflow.
+Before publishing to the VS Code Marketplace:
+1. Run `npm test` in `freecode-ai/` and verify all applicable checks pass (note: on non-elevated Windows shells, `fs.symlinkSync()` tests require Developer Mode or elevation).
+2. Review `package.json` metadata (`name`, `displayName`, `publisher`, `version`, `icon`, `repository`).
+3. Build the package:
+   ```bash
+   cd freecode-ai
+   npx @vscode/vsce package
+   ```
+4. Test the generated `.vsix` locally via `Extensions: Install from VSIX...`.
+5. Complete UI polish and verify the Extension Development Host (`F5`) end-to-end before publishing (`npx @vscode/vsce publish`).
 
 ---
 
-## 📄 License
+## Contributing
 
-This project is licensed under the [MIT License](freecode-ai/LICENSE) — see the LICENSE file for details.
+See [../CONTRIBUTING.md](../CONTRIBUTING.md) for architecture contracts (CommonJS JavaScript only, no TypeScript), adding providers, and PR workflow.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

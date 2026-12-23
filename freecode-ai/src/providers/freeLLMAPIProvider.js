@@ -176,7 +176,7 @@ class FreeLLMAPIProvider {
     return await httpClient.request(`${this.baseUrl}/usage`, {
       method: 'GET',
       headers: this._headers()
-    }, 15000);
+    }, 4000);
   }
 
   async complete(messages, config = {}) {
@@ -208,7 +208,7 @@ class FreeLLMAPIProvider {
       onResponseHeaders: config.onResponseHeaders,
       onResponseParsed: config.onResponseParsed,
       maxResponseBytes: config.maxResponseBytes
-    }, config.timeoutMs || 90000);
+    }, config.timeoutMs || 45000);
 
     const { text, finishReason, usage } = extractFreeLLMResponse(data);
     const promptTokens = usage?.prompt_tokens || usage?.input_tokens || 0;
@@ -363,7 +363,7 @@ class FreeLLMAPIProvider {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs || 45000);
+    const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs || 30000);
     const requestStartedAt = process.hrtime.bigint();
     let onExternalAbort = null;
     if (config.signal) {
@@ -398,6 +398,31 @@ class FreeLLMAPIProvider {
         error.data = data;
         error.headers = response.headers;
         throw error;
+      }
+
+      const contentType = response.headers && typeof response.headers.get === 'function'
+        ? String(response.headers.get('content-type') || '').toLowerCase()
+        : '';
+      if (contentType.includes('application/json')) {
+        const rawJson = await response.text();
+        const extracted = extractFreeLLMResponse(rawJson);
+        if (typeof config.onFirstToken === 'function') {
+          config.onFirstToken(Number(process.hrtime.bigint() - requestStartedAt) / 1e6);
+        }
+        if (typeof onChunk === 'function') onChunk(extracted.text, extracted.text);
+        const u = extracted.usage;
+        const promptTokens = u?.prompt_tokens || u?.input_tokens || 0;
+        const completionTokens = u?.completion_tokens || u?.output_tokens || 0;
+        const totalTokens = u?.total_tokens || promptTokens + completionTokens;
+        return {
+          text: extracted.text,
+          usage: totalTokens > 0
+            ? { promptTokens, completionTokens, totalTokens, isEstimated: false }
+            : { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: true },
+          finishReason: extracted.finishReason || 'stop',
+          model: modelName,
+          provider: this.providerId
+        };
       }
 
       const reader = response.body?.getReader();

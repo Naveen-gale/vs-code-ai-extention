@@ -575,7 +575,7 @@ async function run() {
     assert.ok(html.includes('value="huggingface"'), 'index.html must include huggingface option');
     assert.ok(html.includes('value="openai"'), 'index.html must include openai option');
     assert.ok(html.includes('id="btn-reset-rate-limits"'), 'index.html must include reset rate limits button');
-    assert.ok(html.includes('Priority 11 (Lowest)'), 'index.html priority select must support 11 providers');
+    assert.ok(html.includes('Priority 12 (Lowest)'), 'index.html priority select must support all 12 providers');
   });
 
   // TEST 11: Free and Paid tags are explicitly configured in ModelRegistry
