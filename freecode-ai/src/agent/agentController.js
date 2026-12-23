@@ -41,6 +41,7 @@ const { WorkspaceContextManager } = require('./workspaceContextManager');
 const { ErrorClassifier } = require('./errorClassifier');
 const { RecoveryEngine } = require('./recoveryEngine');
 const { VerificationEngine } = require('./verificationEngine');
+const { TestVerificationEngine } = require('./testing/testVerificationEngine');
 const { ReportGenerator } = require('./reportGenerator');
 const { fileTools } = require('./tools/fileTools');
 const { isValidExecutableCommand } = require('./tools/commandPolicy');
@@ -2163,7 +2164,11 @@ class AgentController {
 
     const testerCheck = await this.roleRegistry.get(AGENT_ROLES.TESTER).execute({
       workspaceRoot,
-      explicitCommand: suggestedCommand
+      explicitCommand: suggestedCommand,
+      affectedFiles: [
+        ...(task.executionSummary.filesModified || []),
+        ...(task.executionSummary.filesCreated || [])
+      ]
     });
 
     const shouldRunVerification = Boolean(
@@ -2181,31 +2186,78 @@ class AgentController {
     );
 
     if (shouldRunVerification) {
-      testResult = await runApprovalGatedCommand(testerCheck.recommendedCommand);
-      if (testResult && testResult.interrupted) {
+      const stage10Engine = new TestVerificationEngine({
+        workspaceRoot,
+        runCommandFn: async (cmd) => await runApprovalGatedCommand(cmd),
+        applyFixFn: options.allowRepair !== false ? async (analysis, ctx) => {
+          lastFailureOutput = (ctx.testRun && ctx.testRun.output) || (analysis && analysis.rootCauseSummary) || '';
+          const prevModified = task.executionSummary.filesModified.length;
+          const repairStatus = await runDeveloperAndApproveEdits();
+          const newMods = task.executionSummary.filesModified.slice(prevModified);
+          return {
+            ...repairStatus,
+            modifiedFiles: newMods
+          };
+        } : null,
+        recoveryEngine,
+        providerManager: this.providerManager,
+        secretManager: this.secretManager,
+        usageTracker: this.usageTracker,
+        quotaManager: this.quotaManager,
+        providerFactory: this._providerFactory
+      });
+
+      let stage10Result;
+      try {
+        stage10Result = await stage10Engine.run({
+          originalGoal: task.originalGoal || task.goal,
+          affectedFiles: [
+            ...(task.executionSummary.filesModified || []),
+            ...(task.executionSummary.filesCreated || [])
+          ],
+          implementedChanges: [
+            ...(task.executionSummary.filesModified || []),
+            ...(task.executionSummary.filesCreated || [])
+          ],
+          explicitCommand: suggestedCommand || null,
+          discovery: testerCheck.discovery || null,
+          includeRelated: options.includeRelatedTests !== false,
+          includeFullSuite: true,
+          allowRepair: options.allowRepair !== false,
+          maxRepairAttempts: Number.isFinite(options.maxRepairAttempts) ? options.maxRepairAttempts : 1,
+          useLlmAnalysis: false,
+          signal: this._abortController ? this._abortController.signal : null
+        });
+      } catch (verErr) {
+        return await this._failTask(task, verErr);
+      }
+
+      task.executionSummary.verificationRecord = stage10Result.verificationRecord;
+      if (stage10Result.interrupted) {
         return await this._saveAndBroadcast(task);
       }
-      task.executionSummary.testResult = testResult;
-
-      // Single bounded repair attempt if tests ran and failed and repairs are enabled
-      if (testResult && testResult.executed && !testResult.passed && options.allowRepair !== false) {
-        lastFailureOutput = testResult.output;
-        let repairStatus;
-        try {
-          repairStatus = await runDeveloperAndApproveEdits();
-        } catch (repErr) {
-          return await this._failTask(task, repErr);
-        }
-        if (repairStatus.interrupted) {
-          return await this._saveAndBroadcast(task);
-        }
-        if (!editsRejected && repairStatus.applied && testerCheck.recommendedCommand) {
-          testResult = await runApprovalGatedCommand(testerCheck.recommendedCommand);
-          if (testResult && testResult.interrupted) {
-            return await this._saveAndBroadcast(task);
-          }
-          task.executionSummary.testResult = testResult;
-        }
+      if (stage10Result.editsRejected) {
+        editsRejected = true;
+      }
+      const allRuns = [
+        ...(stage10Result.verificationRecord.testsExecuted || []),
+        ...(stage10Result.verificationRecord.regressionResults || [])
+      ];
+      const latestRun = allRuns.length > 0 ? allRuns[allRuns.length - 1] : null;
+      if (latestRun) {
+        testResult = {
+          executed: latestRun.executed,
+          passed: latestRun.passed,
+          exitCode: latestRun.exitCode,
+          command: latestRun.command,
+          output: latestRun.output,
+          summaryText: latestRun.summaryText,
+          counts: latestRun.counts,
+          durationMs: latestRun.durationMs,
+          denied: Boolean(latestRun.denied),
+          blocked: Boolean(latestRun.blocked)
+        };
+        task.executionSummary.testResult = testResult;
       }
     }
 
