@@ -19,37 +19,47 @@ class ModelDiscovery {
    * @returns {Promise<Array<{id: string, name: string, description: string, contextWindow?: number, isFree?: boolean}>>}
    */
   static async fetchModels(providerId, options = {}) {
+    const result = await ModelDiscovery.fetchModelsWithMeta(providerId, options);
+    return result.models;
+  }
+
+  static async fetchModelsWithMeta(providerId, options = {}) {
     const fallback = getDefaultModels(providerId);
     const cacheKey = ModelDiscovery._cacheKey(providerId, options);
+    if (options.forceRefresh) {
+      ModelDiscovery._cache.delete(cacheKey);
+    }
     const now = Date.now();
     const cached = ModelDiscovery._cache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
       ModelDiscovery._cache.delete(cacheKey);
       ModelDiscovery._cache.set(cacheKey, cached);
-      return ModelDiscovery._cloneModels(cached.models);
+      return { models: ModelDiscovery._cloneModels(cached.models), live: Boolean(cached.live) };
     }
     if (cached) ModelDiscovery._cache.delete(cacheKey);
 
     const pending = ModelDiscovery._inFlight.get(cacheKey);
-    if (pending) {
+    if (pending && !options.forceRefresh) {
       const result = await pending;
-      return ModelDiscovery._cloneModels(result.models);
+      return { models: ModelDiscovery._cloneModels(result.models), live: Boolean(result.live) };
     }
 
     const request = ModelDiscovery._fetchModelsUncached(providerId, options, fallback);
     ModelDiscovery._inFlight.set(cacheKey, request);
     try {
       const result = await request;
-      if (result.live && result.models.length > 0) {
-        ModelDiscovery._cache.set(cacheKey, {
-          models: result.models,
-          expiresAt: Date.now() + ModelDiscovery.CACHE_TTL_MS
-        });
-        while (ModelDiscovery._cache.size > ModelDiscovery.CACHE_MAX_SIZE) {
-          ModelDiscovery._cache.delete(ModelDiscovery._cache.keys().next().value);
-        }
+      const ttl = (result.live && result.models.length > 0)
+        ? ModelDiscovery.CACHE_TTL_MS
+        : ModelDiscovery.NEGATIVE_CACHE_TTL_MS;
+      ModelDiscovery._cache.set(cacheKey, {
+        models: result.models,
+        live: Boolean(result.live && result.models.length > 0),
+        expiresAt: Date.now() + ttl
+      });
+      while (ModelDiscovery._cache.size > ModelDiscovery.CACHE_MAX_SIZE) {
+        ModelDiscovery._cache.delete(ModelDiscovery._cache.keys().next().value);
       }
-      return ModelDiscovery._cloneModels(result.models);
+      return { models: ModelDiscovery._cloneModels(result.models), live: Boolean(result.live) };
     } finally {
       if (ModelDiscovery._inFlight.get(cacheKey) === request) {
         ModelDiscovery._inFlight.delete(cacheKey);
@@ -121,10 +131,12 @@ class ModelDiscovery {
   }
 
   static _cacheKey(providerId, options) {
-    const credentialHash = options.apiKey
-      ? crypto.createHash('sha256').update(options.apiKey).digest('hex')
+    const cleanKey = options.apiKey ? String(options.apiKey).trim() : '';
+    const cleanEndpoint = options.endpoint ? String(options.endpoint).trim().replace(/\/+$/, '') : '';
+    const credentialHash = cleanKey
+      ? crypto.createHash('sha256').update(cleanKey).digest('hex')
       : '';
-    return `${providerId}:${options.endpoint || ''}:${credentialHash}`;
+    return `${providerId}:${cleanEndpoint}:${credentialHash}`;
   }
 
   static _cloneModels(models) {
@@ -151,11 +163,12 @@ class ModelDiscovery {
 
   static async _fetchFreeLLMAPIModels(apiKey, endpoint, fallback) {
     if (!apiKey) return [];
-    const cleanEndpoint = (endpoint || 'http://127.0.0.1:31415/v1').replace(/\/+$/, '');
+    const cleanEndpoint = (endpoint || 'http://127.0.0.1:31415/v1').replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+    const isLocal = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(cleanEndpoint);
     const data = await httpClient.request(`${cleanEndpoint}/models`, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${apiKey}` }
-    }, 15000);
+      headers: { Authorization: `Bearer ${String(apiKey).trim().replace(/^Bearer\s+/i, '')}` }
+    }, isLocal ? 2500 : 10000);
 
     if (!data || !Array.isArray(data.data)) return [];
     return data.data
@@ -227,7 +240,11 @@ class ModelDiscovery {
     if (apiKey) {
       headers.Authorization = `Bearer ${apiKey}`;
     }
-    const data = await httpClient.request(url, { method: 'GET', headers }, 15000);
+    const data = await httpClient.request(url, {
+      method: 'GET',
+      headers,
+      maxResponseBytes: 5 * 1024 * 1024
+    }, 12000);
 
     if (!data || !Array.isArray(data.data)) return fallback;
 
@@ -332,8 +349,11 @@ class ModelDiscovery {
 
     let accountId = null;
     if (endpoint) {
-      const clean = endpoint.trim().replace(/^https?:\/\/[^/]+\//, '').replace(/\/.*$/, '');
-      if (/^[a-f0-9]{32}$/i.test(clean) || clean.length >= 10) {
+      const clean = endpoint.trim().replace(/\/+$/, '');
+      const acctMatch = clean.match(/\/accounts\/([^/]+)/i);
+      if (acctMatch && acctMatch[1]) {
+        accountId = acctMatch[1];
+      } else if (/^[a-f0-9]{32}$/i.test(clean)) {
         accountId = clean;
       }
     }
@@ -455,7 +475,11 @@ class ModelDiscovery {
     }
 
     try {
-      const data = await httpClient.request(url, { method: 'GET', headers }, 15000);
+      const data = await httpClient.request(url, {
+      method: 'GET',
+      headers,
+      maxResponseBytes: 5 * 1024 * 1024
+    }, 12000);
       if (!Array.isArray(data)) return fallback;
 
       const instructModels = data
@@ -523,7 +547,8 @@ class ModelDiscovery {
   }
 }
 
-ModelDiscovery.CACHE_TTL_MS = 30000;
+ModelDiscovery.CACHE_TTL_MS = 120000;
+ModelDiscovery.NEGATIVE_CACHE_TTL_MS = 20000;
 ModelDiscovery.CACHE_MAX_SIZE = 64;
 ModelDiscovery._cache = new Map();
 ModelDiscovery._inFlight = new Map();

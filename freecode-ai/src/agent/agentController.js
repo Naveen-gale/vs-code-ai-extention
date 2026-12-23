@@ -295,8 +295,9 @@ class AgentController {
       const storageDir = this.context && this.context.globalStorageUri && this.context.globalStorageUri.fsPath
         ? this.context.globalStorageUri.fsPath
         : null;
+      const cacheHash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
       const cacheFile = storageDir
-        ? path.join(storageDir, `project-index-${Buffer.from(key).toString('hex').slice(0, 16)}.json`)
+        ? path.join(storageDir, `project-index-${cacheHash}.json`)
         : null;
       this._contextManagers.set(key, new WorkspaceContextManager(key, { cacheFile }));
     }
@@ -326,7 +327,12 @@ class AgentController {
     }
   }
 
+  setWorkspaceRoot(newRoot) {
+    this.workspaceRoot = newRoot || null;
+  }
+
   _emitProgress(task, statusMessage, role = null, stage = null) {
+    this._lastStatusMessage = statusMessage || '';
     this._emit('progress', {
       taskId: task ? task.id : null,
       statusMessage,
@@ -590,13 +596,28 @@ class AgentController {
    * Execute an AI role call sequentially with quota check, AbortController, and 1 bounded fallback on recoverable errors.
    */
   async _invokeRoleWithProvider(task, roleInstance, roleContext, options = {}) {
+    const failureHash = roleContext && roleContext.lastFailureOutput
+      ? crypto.createHash('sha256').update(String(roleContext.lastFailureOutput)).digest('hex').slice(0, 12)
+      : '';
+    const createdCount = roleContext && Array.isArray(roleContext.createdFiles)
+      ? roleContext.createdFiles.length
+      : 0;
     const requestSig = crypto
       .createHash('sha256')
-      .update(`${task.id}:${roleInstance.roleName}:${JSON.stringify({ goal: roleContext && roleContext.goal, lastFailure: Boolean(roleContext && roleContext.lastFailureOutput), iteration: options.dedupeEpoch || 0 })}`)
+      .update(`${task.id}:${roleInstance.roleName}:${JSON.stringify({
+        goal: roleContext && roleContext.goal,
+        failureHash,
+        createdCount,
+        iteration: options.dedupeEpoch || 0
+      })}`)
       .digest('hex')
       .slice(0, 16);
 
-    if (options.dedupe !== false && this._inflightRoleCalls.has(requestSig)) {
+    if (options.dedupe === false) {
+      return await this._invokeRoleWithProviderInternal(task, roleInstance, roleContext, options);
+    }
+
+    if (this._inflightRoleCalls.has(requestSig)) {
       return await this._inflightRoleCalls.get(requestSig);
     }
 
@@ -651,7 +672,13 @@ class AgentController {
       task.status === AGENT_STATES.CANCELLED
     );
 
+    const roleStartedAt = Date.now();
+    const roleBudgetMs = Number.isFinite(options.roleBudgetMs) ? options.roleBudgetMs : 60000;
+
     while (attempt < maxAttempts) {
+      if (attempt > 0 && (Date.now() - roleStartedAt) >= roleBudgetMs) {
+        break;
+      }
       attempt += 1;
       if (isInterrupted()) {
         return { interrupted: true };
@@ -732,12 +759,26 @@ class AgentController {
         (route.providerId === PROVIDERS.FREELLMAPI && route.model === 'auto:smart' && !freeLlmSmartDowngraded) ||
         priorityChain.some(item => item && item.id && item.id !== route.providerId && !excludedProviders.has(item.id) && !item.isCoolingDown);
 
+      const remainingRoleMs = Math.max(1500, roleBudgetMs - (Date.now() - roleStartedAt));
+      const baseAttemptTimeoutMs = Number.isFinite(options.roleTimeoutMs)
+        ? options.roleTimeoutMs
+        : (route.providerId === PROVIDERS.OLLAMA ? 30000 : 20000);
+      const attemptTimeoutMs = Math.max(1500, Math.min(baseAttemptTimeoutMs, remainingRoleMs));
+
+      this._emitProgress(
+        task,
+        `Asking ${route.providerName}${route.model ? ` (${route.model})` : ''}...`,
+        roleInstance.roleName,
+        task.status
+      );
+
       try {
         const result = await roleInstance.execute(roleContext, {
           providerInstance: route.providerInstance,
           model: route.model,
           signal: this._abortController.signal,
           allowParseRetry: !hasFallbackRoute,
+          timeoutMs: attemptTimeoutMs,
           projectEngine: options.projectEngine || null
         });
 
@@ -815,7 +856,10 @@ class AgentController {
         });
 
         let classification = { category: 'UNKNOWN', retryAfterSeconds: null, message: err.message };
-        if (this.quotaManager) {
+        const isLocalParseDefect = err.code === 'RESPONSE_PARSE_ERROR' || err.code === 'EMPTY_PLAN_RESPONSE';
+        if (isLocalParseDefect) {
+          classification = failoverSvc.classify(err, err.headers || null);
+        } else if (this.quotaManager) {
           classification = await this.quotaManager.recordFailure(route.providerId, route.model, err, err.headers || null);
         } else if (this.usageTracker) {
           classification = await this.usageTracker.recordFailure(route.providerId, route.model, err, err.headers || null);
@@ -906,8 +950,8 @@ class AgentController {
           });
           const next = nextCandidates.find(c => c.providerId !== route.providerId) || nextCandidates[0] || null;
           if (next) {
-            if (next.providerId !== route.providerId && this.providerManager) {
-              await this.providerManager.setActiveProvider(next.providerId);
+            // Keep failover task-scoped instead of mutating the user's global active provider
+            if (next.providerId !== route.providerId) {
               this._activeFailoverProvider = next.providerId;
             }
             if (!Array.isArray(task.executionSummary.providerFailovers)) {
@@ -929,6 +973,12 @@ class AgentController {
               eventType: 'provider_retry',
               message: `${route.providerName} (${route.model}) failed (${classification.category}). Switching to ${next.providerName} (${next.model}).`
             });
+            this._emitProgress(
+              task,
+              `Switching from ${route.providerName} to ${next.providerName}${next.model ? ` (${next.model})` : ''}...`,
+              roleInstance.roleName,
+              task.status
+            );
             continue;
           }
         }
@@ -1239,8 +1289,11 @@ class AgentController {
     const investigationOnly = options.investigationOnly === true || task.investigationOnly === true;
     const contextManager = workspaceRoot ? this.getWorkspaceContextManager(workspaceRoot) : null;
     const recoveryEngine = new RecoveryEngine(options.budget || {});
+    const needsPlannerLlm = (!task.planningCompleted || !task.plan)
+      ? this._shouldUsePlannerLlm(task, options)
+      : true;
     let workspaceSnapshot = null;
-    if (contextManager) {
+    if (contextManager && (needsPlannerLlm || investigationOnly)) {
       try {
         workspaceSnapshot = contextManager.refresh();
       } catch (_) {}
@@ -1251,7 +1304,7 @@ class AgentController {
     // ------------------------------------------------------------------
     if (!task.planningCompleted || !task.plan) {
       this._emitProgress(task, 'Planning implementation...', AGENT_ROLES.PLANNER, AGENT_STATES.PLANNING);
-      if (!this._shouldUsePlannerLlm(task, options)) {
+      if (!needsPlannerLlm) {
         task.plan = this._buildDeterministicPlan(task, options);
         task.executionGraph = ExecutionGraph.fromPlan(task.plan).toJSON();
         task.title = task.plan.title || task.title;
@@ -1390,7 +1443,12 @@ class AgentController {
     }
 
     if (investigation) {
-      if (contextManager && !investigationOnly) {
+      const plannedTargets = (task.plan && Array.isArray(task.plan.targetFiles)) ? task.plan.targetFiles : [];
+      const inspectedSet = new Set((investigation.inspectedFiles || []).map(f => String(f.filePath || '').replace(/\\/g, '/')));
+      const alreadyHasSingleTarget = task.usage && task.usage.strategy === 'fast_path' &&
+        plannedTargets.length === 1 &&
+        inspectedSet.has(String(plannedTargets[0] || '').replace(/\\/g, '/'));
+      if (contextManager && !investigationOnly && !alreadyHasSingleTarget) {
         try {
           const ctx = contextManager.buildTaskContext({
             query: task.goal,
@@ -1427,7 +1485,19 @@ class AgentController {
           directlyAffectedFiles: investigation.bugInvestigation.impact ? investigation.bugInvestigation.impact.directlyAffectedFiles : []
         } : null
       };
-      task.executionSummary.projectUnderstanding = investigation.projectUnderstanding || null;
+      const sanitizePuForStorage = (pu) => {
+        if (!pu || typeof pu !== 'object') return null;
+        const copy = { ...pu };
+        if (Array.isArray(copy.relevantFiles)) {
+          copy.relevantFiles = copy.relevantFiles.map(rf => ({
+            filePath: rf && rf.filePath,
+            score: rf && rf.score,
+            reasons: rf && rf.reasons
+          }));
+        }
+        return copy;
+      };
+      task.executionSummary.projectUnderstanding = sanitizePuForStorage(investigation.projectUnderstanding);
       task.executionSummary.bugInvestigation = investigation.bugInvestigation || null;
       task.executionSummary.inspectedFiles = (investigation.inspectedFiles || []).map(f => f.filePath);
       task.executionSummary.searchHits = (investigation.searchHits || []).slice(0, 30);
@@ -1449,7 +1519,18 @@ class AgentController {
           directlyAffectedFiles: investigation.bugInvestigation.impact ? investigation.bugInvestigation.impact.directlyAffectedFiles : []
         } : null
       };
-      task.executionSummary.projectUnderstanding = investigation.projectUnderstanding || null;
+      task.executionSummary.projectUnderstanding = investigation.projectUnderstanding
+        ? {
+          ...investigation.projectUnderstanding,
+          relevantFiles: Array.isArray(investigation.projectUnderstanding.relevantFiles)
+            ? investigation.projectUnderstanding.relevantFiles.map(rf => ({
+              filePath: rf && rf.filePath,
+              score: rf && rf.score,
+              reasons: rf && rf.reasons
+            }))
+            : undefined
+        }
+        : null;
       task.executionSummary.bugInvestigation = investigation.bugInvestigation || null;
       task.executionCompleted = false;
       task.verificationSatisfied = false;
@@ -1924,10 +2005,17 @@ class AgentController {
       if (devStatus && devStatus.applied) {
         // Multi-round autonomous scaffold continuation when LLM sets hasMoreChanges or planned targetFiles remain missing
         const plannedTargets = Array.isArray(task.plan && task.plan.targetFiles) ? task.plan.targetFiles : [];
-        let scaffoldRound = 1;
-        let wantMore = Boolean(devStatus.hasMoreChanges) || plannedTargets.some(rel => {
-          try { return rel && !fs.existsSync(path.resolve(workspaceRoot, rel)); } catch (_) { return false; }
+        const hasMissingSafeTarget = () => plannedTargets.some(rel => {
+          if (!rel || !workspaceRoot) return false;
+          try {
+            const safe = fileTools.resolveSafeWorkspacePath(workspaceRoot, rel);
+            return Boolean(safe && safe.absPath && !fs.existsSync(safe.absPath));
+          } catch (_) {
+            return false;
+          }
         });
+        let scaffoldRound = 1;
+        let wantMore = Boolean(devStatus.hasMoreChanges) || hasMissingSafeTarget();
         while (wantMore && scaffoldRound < 4 && !editsRejected) {
           scaffoldRound++;
           if (investigation) {
@@ -1953,9 +2041,7 @@ class AgentController {
             return await this._saveAndBroadcast(task);
           }
           if (!nextStatus.applied) break;
-          wantMore = Boolean(nextStatus.hasMoreChanges) || plannedTargets.some(rel => {
-            try { return rel && !fs.existsSync(path.resolve(workspaceRoot, rel)); } catch (_) { return false; }
-          });
+          wantMore = Boolean(nextStatus.hasMoreChanges) || hasMissingSafeTarget();
         }
       }
 
@@ -2162,9 +2248,11 @@ class AgentController {
       task.executionSummary.filesCreated.length > 0 ||
       task.executionSummary.filesDeleted.length > 0;
 
+    const sharedProjectEngine = contextManager ? contextManager.getUnderstandingEngine() : null;
     const testerCheck = await this.roleRegistry.get(AGENT_ROLES.TESTER).execute({
       workspaceRoot,
       explicitCommand: suggestedCommand,
+      projectEngine: sharedProjectEngine,
       affectedFiles: [
         ...(task.executionSummary.filesModified || []),
         ...(task.executionSummary.filesCreated || [])
@@ -2188,6 +2276,7 @@ class AgentController {
     if (shouldRunVerification) {
       const stage10Engine = new TestVerificationEngine({
         workspaceRoot,
+        projectEngine: sharedProjectEngine,
         runCommandFn: async (cmd) => await runApprovalGatedCommand(cmd),
         applyFixFn: options.allowRepair !== false ? async (analysis, ctx) => {
           lastFailureOutput = (ctx.testRun && ctx.testRun.output) || (analysis && analysis.rootCauseSummary) || '';
@@ -2207,6 +2296,15 @@ class AgentController {
         providerFactory: this._providerFactory
       });
 
+      const hasTargetedTests = Boolean(
+        testerCheck.discovery &&
+        Array.isArray(testerCheck.discovery.targetedTests) &&
+        testerCheck.discovery.targetedTests.length > 0
+      );
+      const shouldIncludeFullSuite = options.includeFullSuite !== undefined
+        ? Boolean(options.includeFullSuite)
+        : Boolean(explicitCommandGoal || (task.plan && task.plan.shouldRunTests) || !hasTargetedTests);
+
       let stage10Result;
       try {
         stage10Result = await stage10Engine.run({
@@ -2222,7 +2320,7 @@ class AgentController {
           explicitCommand: suggestedCommand || null,
           discovery: testerCheck.discovery || null,
           includeRelated: options.includeRelatedTests !== false,
-          includeFullSuite: true,
+          includeFullSuite: shouldIncludeFullSuite,
           allowRepair: options.allowRepair !== false,
           maxRepairAttempts: Number.isFinite(options.maxRepairAttempts) ? options.maxRepairAttempts : 1,
           useLlmAnalysis: false,
@@ -2243,19 +2341,24 @@ class AgentController {
         ...(stage10Result.verificationRecord.testsExecuted || []),
         ...(stage10Result.verificationRecord.regressionResults || [])
       ];
-      const latestRun = allRuns.length > 0 ? allRuns[allRuns.length - 1] : null;
-      if (latestRun) {
+      // Preserve earlier failure/denied/blocked status instead of letting a later skipped/passing run mask it
+      const verStatus = stage10Result.verificationRecord.status;
+      const latestFailedOrBlocked = [...allRuns].reverse().find(r => r && (!r.passed || r.denied || r.blocked || !r.executed));
+      const representativeRun = (verStatus !== 'VERIFIED' && verStatus !== 'PARTIALLY_VERIFIED' && latestFailedOrBlocked)
+        ? latestFailedOrBlocked
+        : (allRuns.length > 0 ? allRuns[allRuns.length - 1] : null);
+      if (representativeRun) {
         testResult = {
-          executed: latestRun.executed,
-          passed: latestRun.passed,
-          exitCode: latestRun.exitCode,
-          command: latestRun.command,
-          output: latestRun.output,
-          summaryText: latestRun.summaryText,
-          counts: latestRun.counts,
-          durationMs: latestRun.durationMs,
-          denied: Boolean(latestRun.denied),
-          blocked: Boolean(latestRun.blocked)
+          executed: representativeRun.executed,
+          passed: representativeRun.passed,
+          exitCode: representativeRun.exitCode,
+          command: representativeRun.command,
+          output: representativeRun.output,
+          summaryText: representativeRun.summaryText,
+          counts: representativeRun.counts,
+          durationMs: representativeRun.durationMs,
+          denied: Boolean(representativeRun.denied),
+          blocked: Boolean(representativeRun.blocked)
         };
         task.executionSummary.testResult = testResult;
       }
@@ -2278,6 +2381,7 @@ class AgentController {
       filesCreated: task.executionSummary.filesCreated,
       filesDeleted: task.executionSummary.filesDeleted,
       testResult: task.executionSummary.testResult,
+      verificationRecord: task.executionSummary.verificationRecord || null,
       editsRejected,
       findings: devFindings,
       terminalEnabled,
@@ -2433,6 +2537,7 @@ class AgentController {
     this._abortReason = 'pause';
     this.transitionTaskState(task, AGENT_STATES.PAUSED);
     task.pausedFromState = fromState;
+    task.pausedPendingApproval = task.pendingApproval ? this._cloneSafe(task.pendingApproval) : null;
     task.pendingApproval = null;
 
     if (this._abortController) {
@@ -2494,6 +2599,18 @@ class AgentController {
     });
 
     await this._saveAndBroadcast(task);
+
+    if (targetState === AGENT_STATES.WAITING_FOR_APPROVAL && task.pausedPendingApproval) {
+      task.pendingApproval = task.pausedPendingApproval;
+      task.pausedPendingApproval = null;
+      await this._saveAndBroadcast(task);
+      this._emit('approvalRequired', {
+        task: this._cloneSafe(task),
+        approval: this._cloneSafe(task.pendingApproval),
+        history: this.persistence.loadTasks()
+      });
+      return this._cloneSafe(task);
+    }
 
     if ((targetState === AGENT_STATES.PLANNING && !task.plan) || (!task.executionCompleted && CheckpointManager.canResume(task) && targetState !== AGENT_STATES.WAITING_FOR_APPROVAL)) {
       if (task.executionGraph) {

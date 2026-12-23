@@ -124,23 +124,25 @@ class VerificationEngine {
         continue;
       }
 
-      const validation = validateProposedFileContent({
-        filePath: relPath,
-        proposedContent: fileData.content,
-        originalContent: fileData.content,
-        workspaceRoot: this.workspaceRoot
-      });
+      const validation = validateProposedFileContent(
+        relPath,
+        fileData.content,
+        fileData.content,
+        { action: 'modify' }
+      );
 
       results.push({
         level: VerificationLevel.SYNTAX,
         target: relPath,
-        executed: true,
-        passed: validation.valid,
+        executed: Boolean(validation.checked),
+        passed: Boolean(validation.valid),
         validator: validation.validator,
-        errors: validation.errors || [],
+        errors: validation.error ? [validation.error] : [],
         summary: validation.valid
-          ? `${relPath}: Syntax passed (${validation.validator})`
-          : `${relPath}: Syntax error (${(validation.errors || []).join('; ')})`
+          ? (validation.checked
+            ? `${relPath}: Syntax passed (${validation.validator})`
+            : `${relPath}: Syntax check skipped (${validation.limitation || 'no parser'})`)
+          : `${relPath}: Syntax error (${validation.error || 'validation failed'})`
       });
     }
     return results;

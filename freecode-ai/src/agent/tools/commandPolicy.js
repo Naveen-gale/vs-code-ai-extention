@@ -239,16 +239,23 @@ function parseCommand(rawCommand, workspaceRoot = null) {
   let pathEscapeReason = null;
   if (workspaceRoot) {
     for (const arg of args) {
-      if (!arg || arg.startsWith('-')) continue;
-      if (arg.includes('..')) {
-        const resolvedArg = path.resolve(effectiveCwd, arg);
+      if (!arg) continue;
+      let pathCandidate = arg;
+      if (arg.startsWith('-')) {
+        const eqIdx = arg.indexOf('=');
+        if (eqIdx === -1) continue;
+        pathCandidate = arg.slice(eqIdx + 1);
+        if (!pathCandidate) continue;
+      }
+      if (pathCandidate.includes('..')) {
+        const resolvedArg = path.resolve(effectiveCwd, pathCandidate);
         if (!isWithinDirectory(workspaceRoot, resolvedArg)) {
           pathEscapeReason = `Argument "${arg}" traverses outside workspace root.`;
           break;
         }
-      } else if (path.isAbsolute(arg) && !isWithinDirectory(workspaceRoot, arg)) {
+      } else if (path.isAbsolute(pathCandidate) && !isWithinDirectory(workspaceRoot, pathCandidate)) {
         // Allow standard runtime paths only if not referencing sensitive system/external files
-        if (!/^\/dev\/null$/i.test(arg)) {
+        if (!/^\/dev\/null$/i.test(pathCandidate)) {
           pathEscapeReason = `Absolute path "${arg}" is outside workspace root.`;
           break;
         }

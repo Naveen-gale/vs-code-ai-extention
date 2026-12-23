@@ -4,6 +4,7 @@ const { SecretManager } = require("./security/secretManager");
 const { UsageTracker } = require("./usage/usageTracker");
 const { ChatController } = require("./chat/chatController");
 const { ProviderManager } = require("./providers/providerManager");
+const { getSharedHealthMonitor } = require("./providers/providerHealthMonitor");
 const { PROVIDERS, PROVIDER_METADATA } = require("./config/providers");
 const { SmartQuotaManager } = require("./quota/smartQuotaManager");
 const { registerInlineProvider } = require("./autocomplete/inlineProvider");
@@ -54,6 +55,25 @@ function activate(context) {
         const workspaceRoot = (vscode.workspace && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0])
             ? vscode.workspace.workspaceFolders[0].uri.fsPath
             : null;
+        const agentController = new AgentController({
+            providerManager,
+            secretManager,
+            usageTracker,
+            quotaManager,
+            context,
+            workspaceRoot
+        });
+        agentController.initialize();
+
+        if (vscode.workspace && typeof vscode.workspace.onDidChangeWorkspaceFolders === "function") {
+            context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+                const updatedRoot = (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0])
+                    ? vscode.workspace.workspaceFolders[0].uri.fsPath
+                    : null;
+                fileTools.invalidateWorkspaceCache();
+                agentController.setWorkspaceRoot(updatedRoot);
+            }));
+        }
         if (vscode.workspace && typeof vscode.workspace.onDidChangeTextDocument === "function") {
             context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
                 if (event.document && event.document.uri && event.document.uri.fsPath) {
@@ -97,15 +117,6 @@ function activate(context) {
                 });
             }));
         }
-        const agentController = new AgentController({
-            providerManager,
-            secretManager,
-            usageTracker,
-            quotaManager,
-            context,
-            workspaceRoot
-        });
-        agentController.initialize();
 
         // Initialize and register the Sidebar Webview View Provider
         const sidebarProvider = new FreeCodeSidebarProvider(context.extensionUri, {
@@ -123,6 +134,7 @@ function activate(context) {
             usageTracker,
             quotaManager
         });
+        sidebarProvider.setStatusBarManager(statusBarManager);
         context.subscriptions.push(statusBarManager);
 
         const providerQuickPick = new ProviderQuickPick({
@@ -138,7 +150,8 @@ function activate(context) {
         context.subscriptions.push(
             vscode.window.registerWebviewViewProvider(
                 "freecodeAI.sidebar",
-                sidebarProvider
+                sidebarProvider,
+                { webviewOptions: { retainContextWhenHidden: true } }
             )
         );
         console.log("FreeCode AI: Sidebar view provider registered (freecodeAI.sidebar).");
@@ -198,6 +211,7 @@ function activate(context) {
                         else if (selected.includes("OpenAI")) providerKey = PROVIDERS.OPENAI;
 
                         await chatController.setProvider(providerKey);
+                        await statusBarManager.update();
 
                         vscode.window.showInformationMessage(
                             `Selected provider: ${selected}`
@@ -255,6 +269,12 @@ function activate(context) {
                         if (usageTracker) {
                             usageTracker.clearCooldown(providerId);
                         }
+                        if (quotaManager && typeof quotaManager.resetCircuitBreakers === 'function') {
+                            quotaManager.resetCircuitBreakers(providerId);
+                        }
+                        getSharedHealthMonitor(providerManager).recheckProvider(providerId);
+                        await providerManager.setProviderConfiguration(providerId, { connectionState: 'configured' });
+                        await statusBarManager.update();
                         vscode.window.showInformationMessage(
                             `API key for ${PROVIDER_METADATA[providerId]?.name || providerId} saved securely in SecretStorage.`
                         );
@@ -300,11 +320,12 @@ function activate(context) {
                     );
 
                     if (confirm === "Delete") {
-                        await secretManager.deleteApiKey(providerId);
                         await providerManager.removeProvider(providerId);
+                        getSharedHealthMonitor(providerManager).recheckProvider(providerId);
                         if (chatController.activeProvider === providerId) {
                             await chatController.setProvider(providerManager.getActiveProvider() || null);
                         }
+                        await statusBarManager.update();
                         vscode.window.showInformationMessage(`Deleted credentials for ${name}.`);
                         sidebarProvider.postMessage({
                             type: 'providersListUpdated',
@@ -337,6 +358,7 @@ function activate(context) {
                 "freecodeAI.openDashboard",
                 async () => {
                     await vscode.commands.executeCommand("freecodeAI.openSidebar");
+                    sidebarProvider.postMessage({ type: 'switchTab', tab: 'dashboard' });
                 }
             )
         );
@@ -368,10 +390,16 @@ function activate(context) {
                     if (usageTracker) {
                         usageTracker.clearCooldown();
                     }
+                    if (quotaManager && typeof quotaManager.resetCircuitBreakers === 'function') {
+                        quotaManager.resetCircuitBreakers();
+                    }
+                    getSharedHealthMonitor(providerManager).clearAll();
+                    await statusBarManager.update();
                     vscode.window.showInformationMessage("FreeCode AI: All rate limit cooldowns have been reset.");
                     if (sidebarProvider && sidebarProvider.chatProvider) {
                         await sidebarProvider.chatProvider.sendProvidersList();
                         await sidebarProvider.chatProvider.sendStateUpdate();
+                        await sidebarProvider.chatProvider.sendDashboardData('current');
                     }
                 }
             )

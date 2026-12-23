@@ -88,17 +88,26 @@ class SecretManager {
    */
   async deleteApiKey(providerId) {
     if (!providerId) return;
-    const keyName = this._getKeyName(providerId);
+    const norm = providerId.toLowerCase().trim();
+    const candidateKeys = [
+      `freecode-ai.apiKey.${norm}`,
+      `freecodeAI.apiKey.${norm}`,
+      `laven.apiKey.${norm}`
+    ];
 
     if (this.storage && typeof this.storage.delete === 'function') {
-      try {
-        await this.storage.delete(keyName);
-      } catch (err) {
-        console.warn(`FreeCode AI: Failed to delete key from SecretStorage for ${providerId}:`, err.message);
+      for (const keyName of candidateKeys) {
+        try {
+          await this.storage.delete(keyName);
+        } catch (err) {
+          console.warn(`FreeCode AI: Failed to delete key from SecretStorage for ${providerId}:`, err.message);
+        }
       }
     }
 
-    this._memoryFallback.delete(keyName);
+    for (const keyName of candidateKeys) {
+      this._memoryFallback.delete(keyName);
+    }
   }
 
   /**

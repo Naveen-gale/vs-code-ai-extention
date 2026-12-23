@@ -65,8 +65,9 @@ async function readResponseText(response, maxResponseBytes) {
 async function request(url, options = {}, timeoutMs = 30000) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  const requestStartedAt = process.hrtime.bigint();
+  let hardDeadlineId = null;
   let onExternalAbort = null;
+  let onRaceAbort = null;
 
   // Link external signal to controller for immediate keystroke cancellation
   if (options.signal) {
@@ -82,10 +83,12 @@ async function request(url, options = {}, timeoutMs = 30000) {
     }
   }
 
-  try {
+  const runFetchAndParse = async () => {
+    const requestStartedAt = process.hrtime.bigint();
+    const method = String(options.method || 'GET').toUpperCase();
     const headers = {
       'Accept': 'application/json, text/plain, */*',
-      'Content-Type': 'application/json',
+      ...(method !== 'GET' && method !== 'HEAD' ? { 'Content-Type': 'application/json' } : {}),
       ...(options.headers || {})
     };
     const {
@@ -108,8 +111,42 @@ async function request(url, options = {}, timeoutMs = 30000) {
     }
 
     const rawText = await readResponseText(response, maxResponseBytes);
-    let data;
+    let data = null;
     const parsingStartedAt = process.hrtime.bigint();
+
+    if (!response.ok) {
+      let errorMessage = `HTTP ${response.status}: ${response.statusText || 'Request failed'}`;
+      if (rawText && rawText.trim().length > 0) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (_) {
+          data = rawText;
+        }
+        if (typeof data === 'object' && data !== null) {
+          if (typeof data.detail === 'string') {
+            errorMessage = data.detail;
+          } else if (data.error) {
+            errorMessage = typeof data.error === 'string'
+              ? data.error
+              : data.error.message || JSON.stringify(data.error);
+          } else if (data.message) {
+            errorMessage = data.message;
+          } else if (data.title) {
+            errorMessage = data.title;
+          } else if (data.detail) {
+            errorMessage = JSON.stringify(data.detail);
+          }
+        } else if (typeof data === 'string') {
+          const compact = data.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (compact.length > 0) errorMessage = compact.slice(0, 300);
+        }
+      }
+      if (typeof onResponseParsed === 'function') {
+        onResponseParsed(Number(process.hrtime.bigint() - parsingStartedAt) / 1e6);
+      }
+      throw new HttpError(errorMessage, response.status, data, response.headers);
+    }
+
     try {
       if (!rawText || rawText.trim().length === 0) {
         throw new HttpError('Provider returned an empty response.', 502, null, response.headers);
@@ -126,43 +163,58 @@ async function request(url, options = {}, timeoutMs = 30000) {
       }
     }
 
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      if (typeof data === 'object' && data !== null) {
-        if (typeof data.detail === 'string') {
-          errorMessage = data.detail;
-        } else if (data.error) {
-          errorMessage = typeof data.error === 'string' 
-            ? data.error 
-            : data.error.message || JSON.stringify(data.error);
-        } else if (data.message) {
-          errorMessage = data.message;
-        } else if (data.title) {
-          errorMessage = data.title;
-        } else if (data.detail) {
-          errorMessage = JSON.stringify(data.detail);
-        }
-      } else if (typeof data === 'string' && data.length < 500) {
-        errorMessage = data;
-      }
-
-      throw new HttpError(errorMessage, response.status, data, response.headers);
-    }
-
     return data;
+  };
+
+  try {
+    const fetchPromise = runFetchAndParse();
+    // Prevent unhandled rejection if the deadline/cancel guard settles first
+    fetchPromise.catch(() => {});
+
+    const deadlinePromise = new Promise((_, reject) => {
+      const hardMs = Math.max(50, Number(timeoutMs) || 30000) + 250;
+      hardDeadlineId = setTimeout(() => {
+        try { controller.abort(); } catch (_) {}
+        reject(new HttpError(`Request timed out after ${timeoutMs}ms`, 408, null));
+      }, hardMs);
+
+      if (options.signal) {
+        if (options.signal.aborted) {
+          const abortErr = new HttpError('Request was cancelled.', 499, null);
+          abortErr.code = 'CANCELLED';
+          reject(abortErr);
+        } else {
+          onRaceAbort = () => {
+            const abortErr = new HttpError('Request was cancelled.', 499, null);
+            abortErr.code = 'CANCELLED';
+            reject(abortErr);
+          };
+          options.signal.addEventListener('abort', onRaceAbort, { once: true });
+        }
+      }
+    });
+
+    return await Promise.race([fetchPromise, deadlinePromise]);
   } catch (error) {
     clearTimeout(timeoutId);
+    if (hardDeadlineId) clearTimeout(hardDeadlineId);
     if (error.name === 'AbortError') {
       if (options.signal && options.signal.aborted) {
-        throw new HttpError('Request was aborted by user keystroke', 499, null);
+        const abortErr = new HttpError('Request was cancelled.', 499, null);
+        abortErr.code = 'CANCELLED';
+        throw abortErr;
       }
       throw new HttpError(`Request timed out after ${timeoutMs}ms`, 408, null);
     }
     throw error;
   } finally {
     clearTimeout(timeoutId);
+    if (hardDeadlineId) clearTimeout(hardDeadlineId);
     if (options.signal && onExternalAbort) {
       options.signal.removeEventListener('abort', onExternalAbort);
+    }
+    if (options.signal && onRaceAbort) {
+      options.signal.removeEventListener('abort', onRaceAbort);
     }
   }
 }

@@ -528,6 +528,14 @@ class SmartQuotaManager {
     return breaker.state;
   }
 
+  resetCircuitBreakers(providerId = null) {
+    if (providerId) {
+      this._circuitBreakers.delete(providerId);
+      return;
+    }
+    this._circuitBreakers.clear();
+  }
+
   _checkDailyReset() {
     const today = new Date().toDateString();
     if (this.stats.dailyResetDate !== today) {

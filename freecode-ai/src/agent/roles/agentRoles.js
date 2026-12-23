@@ -202,6 +202,7 @@ class PlannerRole extends BaseAgentRole {
       providerInstance: deps.providerInstance,
       model: deps.model,
       signal: deps.signal,
+      timeoutMs: deps.timeoutMs || 20000,
       taskType: 'agent'
     });
   }
@@ -288,6 +289,7 @@ class InvestigatorRole extends BaseAgentRole {
     const searchHits = [];
     for (const term of [...new Set(searchTerms)].slice(0, 5)) {
       const hits = searchTools.searchWorkspaceText(workspaceRoot, term, {
+        files: allFiles,
         maxMatches: 6,
         maxFiles: 100,
         signal: deps.signal
@@ -344,31 +346,39 @@ class InvestigatorRole extends BaseAgentRole {
       }
     }
 
+    // Fast path for localized single-file coding edits (no providerInstance => not an explicit Stage 07/08 report)
+    const singleExplicitTarget = targetFiles.length === 1 ? String(targetFiles[0] || '').replace(/\\/g, '/') : null;
+    const isLocalizedSingleFileEdit = !deps.providerInstance &&
+      Boolean(singleExplicitTarget) &&
+      inspectedFiles.some(f => String(f.filePath || '').replace(/\\/g, '/') === singleExplicitTarget && !f.truncated);
+
     let projectUnderstanding = null;
     let engine = deps.projectEngine || null;
-    try {
-      const roots = Array.isArray(taskContext.workspaceRoots) && taskContext.workspaceRoots.length > 0
-        ? taskContext.workspaceRoots
-        : workspaceRoot;
-      engine = engine || new ProjectUnderstandingEngine(roots);
-      projectUnderstanding = engine.answerQuestion(taskContext.goal || '', {
-        signal: deps.signal,
-        maxFiles: 6,
-        maxContextChars: 4500
-      });
-      if (projectUnderstanding && Array.isArray(projectUnderstanding.relevantFiles)) {
-        for (const rf of projectUnderstanding.relevantFiles) {
-          addCandidate(rf.filePath, 65);
+    if (!isLocalizedSingleFileEdit) {
+      try {
+        const roots = Array.isArray(taskContext.workspaceRoots) && taskContext.workspaceRoots.length > 0
+          ? taskContext.workspaceRoots
+          : workspaceRoot;
+        engine = engine || new ProjectUnderstandingEngine(roots);
+        projectUnderstanding = engine.answerQuestion(taskContext.goal || '', {
+          signal: deps.signal,
+          maxFiles: 6,
+          maxContextChars: 4500
+        });
+        if (projectUnderstanding && Array.isArray(projectUnderstanding.relevantFiles)) {
+          for (const rf of projectUnderstanding.relevantFiles) {
+            addCandidate(rf.filePath, 65);
+          }
         }
-      }
-    } catch (puErr) {
-      if (puErr && (puErr.name === 'AbortError' || puErr.code === 'DISCOVERY_CANCELLED' || puErr.code === 'ANALYSIS_CANCELLED')) {
-        throw puErr;
+      } catch (puErr) {
+        if (puErr && (puErr.name === 'AbortError' || puErr.code === 'DISCOVERY_CANCELLED' || puErr.code === 'ANALYSIS_CANCELLED')) {
+          throw puErr;
+        }
       }
     }
 
     let bugInvestigation = null;
-    const isBugInvestigationGoal = /\b(?:bug|bugs|error|errors|exception|crash|fail(?:s|ed|ing|ure)?|broken|wrong|root\s+cause|trace|debug|diagnose|issue)\b/i.test(taskContext.goal || '');
+    const isBugInvestigationGoal = !isLocalizedSingleFileEdit && /\b(?:bug|bugs|error|errors|exception|crash|fail(?:s|ed|ing|ure)?|broken|wrong|root\s+cause|trace|debug|diagnose|issue)\b/i.test(taskContext.goal || '');
     if (isBugInvestigationGoal && workspaceRoot) {
       try {
         const bugEngine = new BugInvestigationEngine({ projectEngine: engine });
@@ -437,6 +447,7 @@ class InvestigatorRole extends BaseAgentRole {
         maxTokens: 450,
         temperature: 0.1,
         signal: deps.signal,
+        timeoutMs: deps.timeoutMs || 20000,
         taskType: 'agent'
       }
     );
@@ -491,7 +502,11 @@ class DeveloperRole extends BaseAgentRole {
         .map(f => String(f || '').replace(/\\/g, '/'))
     );
 
-    const isScaffoldOrCreate = /\b(?:create|creat|write|wite|wright|develop|develope|apply|pply|aply|save|put|implement|build|scaffold|frontend|react|vite|dashboard|full\s+setup|complete)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
+    const rawGoal = taskContext.originalGoal || taskContext.goal || '';
+    const isScaffoldOrCreate =
+      planTargets.size > 1 ||
+      /\b(?:scaffold|frontend|react|vite|dashboard|full\s+setup|complete\s+(?:app|project|system|setup)|multi[- ]?file|(?:create|build|develop|develope)\s+(?:a\s+|an\s+|the\s+)?(?:simple\s+)?(?:[\w-]+\s+){0,2}(?:app|project|system|dashboard|website|api|server|cli))\b/i.test(rawGoal);
+    const isLargeCodeGen = isScaffoldOrCreate || /\b(?:create|creat|write|wite|wright|develop|develope|apply|pply|aply|save|put|implement|build)\b/i.test(rawGoal);
     const createdFilesSet = new Set(
       (Array.isArray(taskContext.createdFiles) ? taskContext.createdFiles : [])
         .map(f => String(f || '').replace(/\\/g, '/'))
@@ -554,7 +569,7 @@ class DeveloperRole extends BaseAgentRole {
 
     const allowDelete = /\b(delete|remove)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
     const allowRewrite = /\b(rewrite|replace\s+entire\s+file|regenerate\s+file)\b/i.test(taskContext.originalGoal || taskContext.goal || '');
-    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || (isScaffoldOrCreate ? 4096 : 1536));
+    const maxTokens = Number.isFinite(deps.maxTokens) ? deps.maxTokens : (taskContext.maxOutputTokens || (isLargeCodeGen ? 4096 : 2048));
 
     const RETRYABLE_PATCH_CODES = new Set([
       'RESPONSE_PARSE_ERROR',
@@ -580,7 +595,7 @@ class DeveloperRole extends BaseAgentRole {
       'UNNECESSARY_FULL_REWRITE',
       'UNRELATED_FILE_TARGET'
     ]);
-    const maxDeveloperAttempts = 3;
+    const maxDeveloperAttempts = deps.allowParseRetry === false ? 2 : 3;
     let lastAttemptChanges = [];
 
     for (let attempt = 1; attempt <= maxDeveloperAttempts; attempt++) {
@@ -599,6 +614,7 @@ class DeveloperRole extends BaseAgentRole {
           maxTokens,
           temperature: 0.1,
           signal: deps.signal,
+          timeoutMs: deps.timeoutMs || 25000,
           taskType: 'agent'
         }
       );
@@ -793,6 +809,7 @@ class ReviewerRole extends BaseAgentRole {
     const filesCreated = taskContext.filesCreated || [];
     const filesDeleted = taskContext.filesDeleted || [];
     const testResult = taskContext.testResult || null;
+    const verificationRecord = taskContext.verificationRecord || null;
     const editsRejected = Boolean(taskContext.editsRejected);
     const findings = taskContext.findings || [];
 
@@ -802,6 +819,22 @@ class ReviewerRole extends BaseAgentRole {
     if (editsRejected) {
       verificationSatisfied = false;
       limitations.push('Proposed file modifications were rejected by the user.');
+    }
+
+    if (verificationRecord && (verificationRecord.status === 'NOT_VERIFIED' || verificationRecord.status === 'BLOCKED')) {
+      const allRecRuns = [
+        ...(verificationRecord.testsExecuted || []),
+        ...(verificationRecord.regressionResults || [])
+      ];
+      const failedOrBlockedRun = allRecRuns.find(r => r && (!r.passed || r.denied || r.blocked || !r.executed));
+      verificationSatisfied = false;
+      const reasonText = (verificationRecord.blockedItems && verificationRecord.blockedItems[0]) ||
+        (failedOrBlockedRun && (failedOrBlockedRun.summaryText || `Verification command "${failedOrBlockedRun.command}" did not pass.`)) ||
+        (verificationRecord.reasons && verificationRecord.reasons[0]) ||
+        `Stage 10 verification status is ${verificationRecord.status}.`;
+      if (!limitations.includes(reasonText)) {
+        limitations.push(reasonText);
+      }
     }
 
     if (testsRequested) {

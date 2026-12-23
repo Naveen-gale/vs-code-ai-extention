@@ -51,20 +51,23 @@ function classifyIntent(text, options = {}) {
     };
   }
 
+  const hasAnaphoricTarget = /\b(?:this|that|it|the\s+(?:file|code|fix|patch|suggested\s+changes?))\b/i.test(raw);
   const contextualImplementation = /^(?:(?:ok(?:ay|y)?|yes|please|also|now|then)\s+)*(?:fix|apply|pply|aply|do|change|update|implement|correct|patch|modify|edit|create|creat|add|write|wite|wright|save|put|paste|insert|place)\b/i.test(raw) ||
     /^(?:fix\s+(?:this|it)|(?:apply|pply|aply)\s+(?:that|this|it|the\s+suggested\s+changes?)|do\s+(?:it|that)|change\s+(?:this|it)|update\s+(?:this|it)|implement\s+(?:it|that)|correct\s+(?:it|this)|patch\s+(?:it|this)|(?:create|creat|write|wite|wright|add|save|put|paste)\s+(?:it|that|this|the\s+(?:file|code)))\b/i.test(raw);
   if (contextualImplementation && (
     options.hasRecentChatCode ||
     (previousTask && (
-      previousTask.investigationCompleted ||
       previousTask.status === 'INVESTIGATION_COMPLETED' ||
       previousTask.status === 'WAITING_FOR_APPROVAL' ||
-      previousTask.status === 'COMPLETED' ||
-      previousTask.status === 'CANCELLED' ||
       previousTask.pendingApproval ||
-      (previousTask.executionSummary && (
-        previousTask.executionSummary.inspectedFiles?.length ||
-        previousTask.executionSummary.proposedFiles?.length
+      (hasAnaphoricTarget && (
+        previousTask.investigationCompleted ||
+        previousTask.status === 'COMPLETED' ||
+        previousTask.status === 'CANCELLED' ||
+        (previousTask.executionSummary && (
+          previousTask.executionSummary.inspectedFiles?.length ||
+          previousTask.executionSummary.proposedFiles?.length
+        ))
       ))
     ))
   )) {
@@ -142,10 +145,12 @@ function classifyIntent(text, options = {}) {
     !explicitFindAndModify &&
     !explicitImplementation &&
     (
-      /\b(?:understand|map|architecture|entry\s*points?|dependencies|knowledge\s+graph)\b/i.test(raw) &&
-      (hasWorkspaceRef || hasInvestigationTarget || options.hasWorkspace)
-    ) ||
-    (Boolean(options.hasWorkspace || hasWorkspaceRef) && !hasCodeFence && !explicitImplementation && PROJECT_QUESTION_RX.test(raw));
+      (
+        /\b(?:understand|map|architecture|entry\s*points?|dependencies|knowledge\s+graph)\b/i.test(raw) &&
+        (hasWorkspaceRef || hasInvestigationTarget || options.hasWorkspace)
+      ) ||
+      (Boolean(options.hasWorkspace || hasWorkspaceRef) && PROJECT_QUESTION_RX.test(raw))
+    );
   const explicitCommandRequest = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|(?:(?:python3?|py|node)\s+)?(?:"[^"]+\.(?:py|js|cjs|mjs)"|'[^']+\.(?:py|js|cjs|mjs)'|[\w./-]+\.(?:py|js|cjs|mjs)\b))|install\s+(?:the\s+)?dependencies\b|npm\s+(?:install|test|run\s+[\w:-]+)\b|pip\s+install\b|pytest\b|start\s+(?:the\s+)?(?:dev\s+)?server\b|build\s+(?:the\s+)?project\b)/i.test(raw) || (hasFileRef && /\brun\s+it\b/i.test(raw));
 
   if (
@@ -180,20 +185,19 @@ function classifyIntent(text, options = {}) {
     };
   }
 
-  if (explicitImplementation && (!explicitInvestigation || explicitFindAndModify || explicitFileCreateOrAdd) && !hasCodeFence) {
+  // Pure conversational questions like "explain how to fix calc.js" should stay in Chat
+  if (CONVERSATIONAL_PREFIX.test(raw) && !explicitFileCreateOrAdd && !hasWorkspaceRef && !/\b(?:apply|pply|aply|patch|modify|edit)\b/i.test(raw)) {
     return {
-      route: IntentRoute.IMPLEMENT,
-      reason: 'Explicit implementation request',
+      route: IntentRoute.CHAT,
+      reason: 'Conversational question or code explanation',
       effectiveGoal: raw
     };
   }
 
-
-  // Conversational Q&A with pasted code or general programming question (no workspace modification requested)
-  if (CONVERSATIONAL_PREFIX.test(raw) && !hasWorkspaceRef) {
+  if (explicitImplementation && (!explicitInvestigation || explicitFindAndModify || explicitFileCreateOrAdd) && !hasCodeFence) {
     return {
-      route: IntentRoute.CHAT,
-      reason: 'Conversational question or code explanation',
+      route: IntentRoute.IMPLEMENT,
+      reason: 'Explicit implementation request',
       effectiveGoal: raw
     };
   }

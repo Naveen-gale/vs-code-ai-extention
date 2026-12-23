@@ -118,7 +118,7 @@ class ChatController {
    * @returns {Promise<void>}
    */
   async setModel(modelId) {
-    if (!modelId) return;
+    if (!modelId || !this.activeProvider) return;
     this.activeModel = modelId;
     if (this.providerManager) {
       await this.providerManager.setProviderConfiguration(this.activeProvider, {
@@ -201,17 +201,25 @@ class ChatController {
         initialModel: options.initialModel || this.activeModel,
         systemPrompt: options.systemPrompt,
         taskType: options.taskType || 'chat',
-        maxAttempts: options.maxAttempts || 10,
+        maxAttempts: options.maxAttempts || 4,
+        totalTimeoutMs: options.totalTimeoutMs || 35000,
+        timeoutMs: options.timeoutMs || 15000,
         excludedProviders: options.excludedProviders,
         excludedModels: options.excludedModels,
-        persistSwitch: true,
+        skipDiscovery: true,
+        persistSwitch: options.persistSwitch !== false,
+        onAttempt: options.onAttempt,
+        onFailover: options.onFailover,
         signal: options.signal
       });
-      await this.setProvider(result.providerId);
-      await this.setModel(result.model);
+      if (options.persistSwitch !== false) {
+        await this.setProvider(result.providerId);
+        await this.setModel(result.model);
+      }
       return result;
     } catch (error) {
       error.failoverAttempts = error.failures || [];
+      error.allProvidersFailed = true;
       throw error;
     }
   }
@@ -222,7 +230,7 @@ class ChatController {
    * @param {string} userText
    * @returns {Promise<{ userMessage: object, assistantMessage: object }>}
    */
-  async sendMessage(userText) {
+  async sendMessage(userText, options = {}) {
     const trimmed = (userText || '').trim();
     if (!trimmed) {
       throw new Error('Message cannot be empty.');
@@ -231,6 +239,8 @@ class ChatController {
     if (!this.activeProvider) {
       throw new Error('No AI provider configured. Please click "+ Add / Set Up Provider" in the Providers tab to configure one.');
     }
+
+    const requestTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
 
     // 1. Check Cooldown — automatically fail over if another healthy provider is available
     if (this.usageTracker) {
@@ -258,7 +268,12 @@ class ChatController {
           initialProvider: altCandidates[0].providerId,
           initialModel: altCandidates[0].model,
           systemPrompt: PromptBuilder.getSystemPrompt(),
-          excludedProviders: [this.activeProvider]
+          excludedProviders: [this.activeProvider],
+          timeoutMs: requestTimeoutMs,
+          totalTimeoutMs: 35000,
+          onAttempt: options.onAttempt,
+          onFailover: options.onFailover,
+          signal: options.signal
         });
         const assistantMsgCooldown = this.messageManager.addMessage({
           role: 'assistant',
@@ -269,6 +284,7 @@ class ChatController {
         });
         if (this.historyManager) {
           await this.historyManager.saveCurrentSession(this.messageManager.getMessages(), fallback.providerId, fallback.model);
+          if (typeof this.historyManager.flush === 'function') await this.historyManager.flush();
         }
         return { userMessage: userMsgCooldown, assistantMessage: assistantMsgCooldown };
       }
@@ -298,7 +314,7 @@ class ChatController {
       if (cfg && cfg.endpoint) {
         endpoint = cfg.endpoint;
       }
-      if (this.activeProvider === PROVIDERS.FREELLMAPI && cfg.selectionMode !== 'manual') {
+      if (this.activeProvider === PROVIDERS.FREELLMAPI && cfg && cfg.selectionMode !== 'manual') {
         effectiveModel = 'auto';
       }
     }
@@ -342,7 +358,9 @@ class ChatController {
       const response = await providerInstance.complete(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
-        maxTokens: 2048
+        maxTokens: 2048,
+        timeoutMs: requestTimeoutMs,
+        signal: options.signal
       });
 
       if (!response || typeof response.text !== 'string' || response.text.trim().length === 0) {
@@ -380,6 +398,7 @@ class ChatController {
           this.activeProvider,
           this.activeModel
         );
+        if (typeof this.historyManager.flush === 'function') await this.historyManager.flush();
       }
 
       return {
@@ -387,6 +406,11 @@ class ChatController {
         assistantMessage: assistantMsg
       };
     } catch (err) {
+      if (options.signal && options.signal.aborted) {
+        const cancelled = new Error('Request was cancelled.');
+        cancelled.code = 'CANCELLED';
+        throw cancelled;
+      }
       // 10. Record Failure & Classify
       let classification = { category: 'UNKNOWN', retryAfterSeconds: 0 };
       if (this.usageTracker) {
@@ -419,8 +443,13 @@ class ChatController {
           initialModel: effectiveModel,
           systemPrompt,
           tokensSaved,
+          timeoutMs: requestTimeoutMs,
+          totalTimeoutMs: 35000,
           excludedModels: Array.from(failoverExcluded),
-          excludedProviders: excludeProviderOnFailure ? [this.activeProvider] : []
+          excludedProviders: excludeProviderOnFailure ? [this.activeProvider] : [],
+          onAttempt: options.onAttempt,
+          onFailover: options.onFailover,
+          signal: options.signal
         });
       } catch (fallbackErr) {
         failoverError = fallbackErr;
@@ -471,6 +500,10 @@ class ChatController {
       const wrappedError = new Error(friendlyError);
       wrappedError.classification = classification;
       wrappedError.errorMessageObject = errorMsg;
+      if (failoverError) {
+        wrappedError.allProvidersFailed = true;
+        wrappedError.failoverAttempts = failoverError.failoverAttempts || failoverError.failures || [];
+      }
       throw wrappedError;
     }
   }
@@ -488,22 +521,12 @@ class ChatController {
       if (!apiKey) throw new Error(`API key for ${meta.name || this.activeProvider} is not configured.`);
     }
 
-    const userMsg = this.messageManager.addMessage({
-      role: 'user',
-      content: trimmed,
-      provider: this.activeProvider,
-      model: this.activeModel
-    });
-    const rawHistory = this.messageManager.getMessages();
-    const preparedMessages = PromptBuilder.prepareMessages(rawHistory);
-    const systemPrompt = PromptBuilder.getSystemPrompt();
-
     let endpoint = this.ollamaEndpoint;
     let effectiveModel = this.activeModel;
     if (this.providerManager) {
       const cfg = await this.providerManager.getProviderConfiguration(this.activeProvider);
       if (cfg && cfg.endpoint) endpoint = cfg.endpoint;
-      if (this.activeProvider === PROVIDERS.FREELLMAPI && cfg.selectionMode !== 'manual') {
+      if (this.activeProvider === PROVIDERS.FREELLMAPI && cfg && cfg.selectionMode !== 'manual') {
         effectiveModel = 'auto';
       }
     }
@@ -513,8 +536,18 @@ class ChatController {
       endpoint
     });
     if (typeof providerInstance.completeStream !== 'function') {
-      return await this.sendMessage(trimmed);
+      return await this.sendMessage(trimmed, options);
     }
+
+    const userMsg = this.messageManager.addMessage({
+      role: 'user',
+      content: trimmed,
+      provider: this.activeProvider,
+      model: this.activeModel
+    });
+    const rawHistory = this.messageManager.getMessages();
+    const preparedMessages = PromptBuilder.prepareMessages(rawHistory);
+    const systemPrompt = PromptBuilder.getSystemPrompt();
 
     if (this.usageTracker) {
       await this.usageTracker.recordRequestStart(this.activeProvider, this.activeModel, {
@@ -528,11 +561,13 @@ class ChatController {
       if (typeof onChunk === 'function') onChunk(chunk, fullText);
     };
 
+    const streamTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
     try {
       const response = await providerInstance.completeStream(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
         maxTokens: 2048,
+        timeoutMs: streamTimeoutMs,
         signal: options.signal
       }, guardedChunkHandler);
       if (!response || typeof response.text !== 'string') {
@@ -555,19 +590,51 @@ class ChatController {
           this.activeProvider,
           this.activeModel
         );
+        if (typeof this.historyManager.flush === 'function') await this.historyManager.flush();
       }
       return { userMessage: userMsg, assistantMessage: assistantMsg };
     } catch (err) {
+      if (options.signal && options.signal.aborted) {
+        const cancelled = new Error('Request was cancelled.');
+        cancelled.code = 'CANCELLED';
+        throw cancelled;
+      }
+      let classification = { category: 'UNKNOWN', retryAfterSeconds: 0 };
+      if (this.usageTracker) {
+        classification = await this.usageTracker.recordFailure(this.activeProvider, this.activeModel, err);
+      }
+      if (this.providerManager) {
+        this.providerManager.setConnectionState(this.activeProvider, 'error');
+      }
+      let failoverError = null;
       if (!streamedTextDelivered) {
         let fallback = null;
+        const excludeProviderOnFailure = [
+          'INVALID_API_KEY',
+          'PERMISSION_DENIED',
+          'RATE_LIMIT',
+          'QUOTA_EXHAUSTED',
+          'TIMEOUT',
+          'NETWORK_ERROR',
+          'SERVER_ERROR',
+          'PROVIDER_UNAVAILABLE'
+        ].includes(classification.category);
         try {
           fallback = await this._sendWithFailover(preparedMessages, {
             initialProvider: this.activeProvider,
             initialModel: effectiveModel,
             systemPrompt,
-            excludedModels: [effectiveModel]
+            timeoutMs: streamTimeoutMs,
+            totalTimeoutMs: 35000,
+            excludedModels: [`${this.activeProvider}:${effectiveModel}`, effectiveModel],
+            excludedProviders: excludeProviderOnFailure ? [this.activeProvider] : [],
+            onAttempt: options.onAttempt,
+            onFailover: options.onFailover,
+            signal: options.signal
           });
-        } catch (_) {}
+        } catch (fErr) {
+          failoverError = fErr;
+        }
         if (fallback) {
           const assistantMsg = this.messageManager.addMessage({
             role: 'assistant',
@@ -583,16 +650,17 @@ class ChatController {
               fallback.providerId,
               fallback.model
             );
+            if (typeof this.historyManager.flush === 'function') await this.historyManager.flush();
           }
           return { userMessage: userMsg, assistantMessage: assistantMsg };
         }
       }
-      let classification = { category: 'UNKNOWN', retryAfterSeconds: 0 };
-      if (this.usageTracker) {
-        classification = await this.usageTracker.recordFailure(this.activeProvider, this.activeModel, err);
-      }
       const wrappedError = new Error(err.message);
       wrappedError.classification = classification;
+      if (failoverError) {
+        wrappedError.allProvidersFailed = true;
+        wrappedError.failoverAttempts = failoverError.failoverAttempts || failoverError.failures || [];
+      }
       throw wrappedError;
     }
   }
@@ -609,6 +677,9 @@ class ChatController {
         messageData.provider || this.activeProvider,
         messageData.model || this.activeModel
       );
+      if (typeof this.historyManager.flush === 'function') {
+        await this.historyManager.flush();
+      }
     }
     return msg;
   }
@@ -660,8 +731,18 @@ class ChatController {
     const session = await this.historyManager.loadSession(sessionId);
     if (session && Array.isArray(session.messages)) {
       this.messageManager.deserialize(session.messages);
-      if (session.provider) this.activeProvider = session.provider;
-      if (session.model) this.activeModel = session.model;
+      if (session.provider) {
+        const canRestore = this.providerManager
+          ? await this.providerManager.isProviderConfigured(session.provider)
+          : true;
+        if (canRestore) {
+          this.activeProvider = session.provider;
+          if (session.model) this.activeModel = session.model;
+          if (this.providerManager && typeof this.providerManager.setActiveProvider === 'function') {
+            await this.providerManager.setActiveProvider(session.provider);
+          }
+        }
+      }
     }
     return session;
   }
@@ -693,6 +774,9 @@ class ChatController {
   async clearAllHistory() {
     if (this.historyManager) {
       await this.historyManager.clearAllSessions();
+      if (typeof this.historyManager.flush === 'function') {
+        await this.historyManager.flush();
+      }
     }
     this.messageManager.clear();
   }

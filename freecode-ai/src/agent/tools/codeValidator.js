@@ -32,10 +32,14 @@ function extractTopLevelSymbols(content, ext) {
   return symbols;
 }
 
+let _cachedPythonBin = undefined;
+
 function validatePythonSyntax(code) {
-  const candidates = process.platform === 'win32'
-    ? ['python', 'py', 'python3']
-    : ['python3', 'python'];
+  const candidates = _cachedPythonBin !== undefined
+    ? (_cachedPythonBin ? [_cachedPythonBin] : [])
+    : (process.platform === 'win32'
+      ? ['python', 'py', 'python3']
+      : ['python3', 'python']);
 
   for (const bin of candidates) {
     try {
@@ -49,9 +53,15 @@ function validatePythonSyntax(code) {
           windowsHide: true
         }
       );
-      if (res.error && res.error.code === 'ENOENT') {
+      if (res.error && (res.error.code === 'ENOENT' || res.error.code === 'EACCES')) {
         continue;
       }
+      const stderr = String(res.stderr || res.stdout || '').trim();
+      // Skip Windows Microsoft Store python.exe alias stub (exits 9009 with "Python was not found")
+      if (res.status === 9009 || /python was not found|app execution alias/i.test(stderr)) {
+        continue;
+      }
+      _cachedPythonBin = bin;
       if (res.status === 0) {
         return {
           checked: true,
@@ -62,7 +72,6 @@ function validatePythonSyntax(code) {
           limitation: null
         };
       }
-      const stderr = String(res.stderr || res.stdout || '').trim();
       const lastLine = stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ');
       return {
         checked: true,
@@ -75,6 +84,9 @@ function validatePythonSyntax(code) {
     } catch (_) {
       continue;
     }
+  }
+  if (_cachedPythonBin === undefined) {
+    _cachedPythonBin = null;
   }
 
   return {

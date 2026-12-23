@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { readWorkspaceFile, invalidateWorkspaceCache, isSensitivePath } = require('../tools/fileTools');
+const { readWorkspaceFile, redactWorkspaceContent, invalidateWorkspaceCache, isSensitivePath } = require('../tools/fileTools');
 const { discoverWorkspaces, isBinaryBuffer, detectDetailedLanguage, getLanguageAdapter } = require('./workspaceDiscovery');
 const { analyzeProjectManifests } = require('./manifestAnalyzer');
 const { parseFileSemantics, buildImportExportGraph } = require('./dependencyGraph');
@@ -226,21 +226,29 @@ class ProjectUnderstandingEngine {
           continue;
         }
 
-        // Read bounded content (binary buffer guard + sensitive guard)
+        // Read bounded content once (binary buffer guard + sensitive guard)
         let content = '';
         let rawUtf8ForEnvKeys = '';
         let contentHash = null;
+        if (isSensitivePath(fileMeta.filePath)) continue;
         try {
-          const rawBuf = fs.readFileSync(fileMeta.absPath);
+          const maxBytes = options.maxFileBytes || 256 * 1024;
+          const fd = fs.openSync(fileMeta.absPath, 'r');
+          let rawBuf;
+          try {
+            const readLen = Math.min(fileMeta.size || maxBytes, maxBytes);
+            const buf = Buffer.allocUnsafe(Math.max(0, readLen));
+            const bytesRead = readLen > 0 ? fs.readSync(fd, buf, 0, readLen, 0) : 0;
+            rawBuf = buf.subarray(0, bytesRead);
+          } finally {
+            fs.closeSync(fd);
+          }
           if (isBinaryBuffer(rawBuf)) {
             skippedAggregate.binary += 1;
             continue;
           }
-          rawUtf8ForEnvKeys = rawBuf.toString('utf8', 0, Math.min(rawBuf.length, options.maxFileBytes || 256 * 1024));
-          content = readWorkspaceFile(rootRes.rootPath, fileMeta.filePath, {
-            maxBytes: options.maxFileBytes || 256 * 1024,
-            useCache: !isDirty
-          }).content;
+          rawUtf8ForEnvKeys = rawBuf.toString('utf8');
+          content = redactWorkspaceContent(rawUtf8ForEnvKeys);
           contentHash = sha256Text(content);
         } catch (_) {
           skippedAggregate.unreadable += 1;
@@ -257,10 +265,12 @@ class ProjectUnderstandingEngine {
         const language = fileMeta.language || detectDetailedLanguage(key);
         const semantics = parseFileSemantics(key, content, language);
         const signals = extractFileApiAndSignals(key, content, language);
-        // Preserve `process.env.KEY` references even if adjacent to `connectionString:` / `secret:` property names
-        const rawEnvSignals = extractFileApiAndSignals(key, rawUtf8ForEnvKeys, language);
-        if (rawEnvSignals.envVarKeys.length > signals.envVarKeys.length) {
-          signals.envVarKeys = rawEnvSignals.envVarKeys;
+        // Preserve `process.env.KEY` references only when redaction modified the source text
+        if (content !== rawUtf8ForEnvKeys) {
+          const rawEnvSignals = extractFileApiAndSignals(key, rawUtf8ForEnvKeys, language);
+          if (rawEnvSignals.envVarKeys.length > signals.envVarKeys.length) {
+            signals.envVarKeys = rawEnvSignals.envVarKeys;
+          }
         }
 
         this._fileEntries.set(key, {

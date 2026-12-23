@@ -44,6 +44,7 @@ class UsageTracker {
    * @param {object} [options]
    */
   async recordSuccess(providerId, modelId, usage = {}, options = {}) {
+    const safeUsage = usage && typeof usage === 'object' ? usage : {};
     const pStats = this.storage.getProviderStats(providerId);
     const mStats = this.storage.getModelStats(providerId, modelId);
     const now = new Date().toISOString();
@@ -53,9 +54,9 @@ class UsageTracker {
     pStats.lastSuccessfulRequest = now;
     mStats.lastSuccessfulRequest = now;
 
-    const pTok = usage.promptTokens || 0;
-    const cTok = usage.completionTokens || 0;
-    const tTok = usage.totalTokens || (pTok + cTok);
+    const pTok = safeUsage.promptTokens || 0;
+    const cTok = safeUsage.completionTokens || 0;
+    const tTok = safeUsage.totalTokens || (pTok + cTok);
 
     pStats.tokens.prompt += pTok;
     pStats.tokens.completion += cTok;
@@ -70,7 +71,7 @@ class UsageTracker {
       mStats.tokens.saved = (mStats.tokens.saved || 0) + options.tokensSaved;
     }
 
-    if (usage.isEstimated) {
+    if (safeUsage.isEstimated) {
       pStats.tokens.estimated += tTok;
       mStats.tokens.estimated += tTok;
     } else {
@@ -111,7 +112,8 @@ class UsageTracker {
 
     const isRateLimit = classification.category === ErrorCategory.RATE_LIMIT || classification.category === ErrorCategory.QUOTA_EXHAUSTED;
     const isAuthError = classification.category === ErrorCategory.INVALID_API_KEY;
-    const isLocalOffline = (providerId === 'ollama' || providerId === 'Ollama') && classification.category === ErrorCategory.NETWORK_ERROR;
+    const pidLower = String(providerId || '').toLowerCase();
+    const isLocalOffline = (pidLower === 'ollama' || pidLower === 'freellmapi') && classification.category === ErrorCategory.NETWORK_ERROR;
 
     // Only set cooldown when:
     // 1. Remote API returned an actual rate limit (HTTP 429 / quota exhausted)

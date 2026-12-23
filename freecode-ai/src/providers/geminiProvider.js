@@ -67,12 +67,40 @@ class GeminiProvider {
 
     const contents = this._formatContents(messages);
 
+    const generationConfig = {
+      temperature: config.temperature !== undefined ? config.temperature : 0.7,
+      maxOutputTokens: config.maxTokens || 2048
+    };
+
+    const isGemini3OrNewer = /^gemini-(?:3|4)(?:[.\-]|$)/i.test(cleanModel);
+    const isGemini25 = /^gemini-2\.5-/i.test(cleanModel);
+    if (config.thinkingConfig && typeof config.thinkingConfig === 'object') {
+      generationConfig.thinkingConfig = config.thinkingConfig;
+    } else if (config.thinkingConfig !== null) {
+      if (isGemini3OrNewer) {
+        const supportsMinimal = /^gemini-3(?:\.\d+)?-flash/i.test(cleanModel);
+        const defaultLevel = config.thinkingLevel ||
+          ((supportsMinimal && config.taskType !== 'agent') ? 'MINIMAL' : 'LOW');
+        generationConfig.thinkingConfig = {
+          thinkingLevel: defaultLevel,
+          includeThoughts: false
+        };
+      } else if (isGemini25) {
+        const isPro = /pro/i.test(cleanModel);
+        generationConfig.thinkingConfig = {
+          thinkingBudget: isPro ? 128 : 0,
+          includeThoughts: false
+        };
+      }
+    }
+
+    if (generationConfig.thinkingConfig && config.taskType !== 'inline' && generationConfig.maxOutputTokens < 1024) {
+      generationConfig.maxOutputTokens = 1024;
+    }
+
     const body = {
       contents,
-      generationConfig: {
-        temperature: config.temperature !== undefined ? config.temperature : 0.7,
-        maxOutputTokens: config.maxTokens || 2048
-      }
+      generationConfig
     };
 
     if (systemText) {
@@ -81,14 +109,30 @@ class GeminiProvider {
       };
     }
 
-    const data = await request(url, {
+    const reqOptions = () => ({
       method: 'POST',
       body: JSON.stringify(body),
       signal: config.signal,
       onResponseHeaders: config.onResponseHeaders,
       onResponseParsed: config.onResponseParsed,
       maxResponseBytes: config.maxResponseBytes
-    }, config.timeoutMs || 45000);
+    });
+
+    let data;
+    try {
+      data = await request(url, reqOptions(), config.timeoutMs || 45000);
+    } catch (err) {
+      const msg = String(err && err.message || '');
+      const rejectedThinking = err instanceof HttpError &&
+        err.status === 400 &&
+        body.generationConfig.thinkingConfig &&
+        /thinking|unknown name/i.test(msg);
+      if (!rejectedThinking) {
+        throw err;
+      }
+      delete body.generationConfig.thinkingConfig;
+      data = await request(url, reqOptions(), config.timeoutMs || 45000);
+    }
 
     const candidate = data?.candidates?.[0];
     const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
@@ -96,8 +140,8 @@ class GeminiProvider {
       .filter(p => p && !p.thought && typeof p.text === 'string')
       .map(p => p.text)
       .join('');
-    const fallbackText = parts[0]?.text;
-    const text = nonThoughtText || (typeof fallbackText === 'string' ? fallbackText : '');
+    const nonThoughtPart = parts.find(p => p && !p.thought && typeof p.text === 'string');
+    const text = nonThoughtText || (nonThoughtPart ? nonThoughtPart.text : '');
 
     const usageMetadata = data?.usageMetadata;
     const promptTokens = usageMetadata?.promptTokenCount || 0;
