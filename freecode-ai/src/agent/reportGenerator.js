@@ -50,11 +50,25 @@ class ReportGenerator {
       }
 
       if (testResult && testResult.executed) {
+        const vr = results.verificationRecord;
+        const countSuffix = vr && vr.totals && (vr.totals.passed > 0 || vr.totals.failed > 0)
+          ? ` — ${vr.totals.passed} passed, ${vr.totals.failed} failed${vr.totals.skipped ? `, ${vr.totals.skipped} skipped` : ''}`
+          : '';
         lines.push('', testResult.passed
-          ? `Verification passed (${redactSecretsFromString(testResult.command || 'configured checks')}).`
-          : `Verification failed (${redactSecretsFromString(testResult.command || 'configured checks')}).`);
+          ? `Verification passed (${redactSecretsFromString(testResult.command || 'configured checks')}${countSuffix}).`
+          : `Verification failed (${redactSecretsFromString(testResult.command || 'configured checks')}${countSuffix}).`);
       } else if (testResult && testResult.denied) {
         lines.push('', 'Verification was not run because terminal permission was denied.');
+      }
+      if (results.verificationRecord && results.verificationRecord.status) {
+        const statusMap = {
+          VERIFIED: 'verified',
+          PARTIALLY_VERIFIED: 'partially verified',
+          NOT_VERIFIED: 'not verified',
+          BLOCKED: 'blocked'
+        };
+        const label = statusMap[results.verificationRecord.status] || String(results.verificationRecord.status).toLowerCase();
+        lines.push('', `Original issue: ${label}.`);
       }
 
       const limitations = Array.isArray(results.limitations) ? results.limitations : [];

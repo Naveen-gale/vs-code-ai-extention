@@ -19,6 +19,7 @@ const { ReportGenerator } = require('../reportGenerator');
 const { redactWorkspaceContent } = require('../tools/fileTools');
 const { ProjectUnderstandingEngine } = require('../understanding/projectUnderstandingEngine');
 const { BugInvestigationEngine } = require('../investigation/bugInvestigationEngine');
+const { discoverTests, buildTestPlan } = require('../testing/testDiscovery');
 
 const INVESTIGATOR_SYSTEM_PROMPT = `You are Laven's read-only Workspace Investigator.
 Explain the user's project or investigate the requested issue using ONLY the supplied workspace listing, metadata, search matches, and file contents.
@@ -740,10 +741,26 @@ class TesterRole extends BaseAgentRole {
     const detected = taskContext.workspaceRoot
       ? testRunner.detectTestCommand(taskContext.workspaceRoot)
       : { hasTests: false, command: null, source: null };
+    const discovery = taskContext.workspaceRoot
+      ? discoverTests(taskContext.workspaceRoot, {
+        affectedFiles: taskContext.affectedFiles || [],
+        projectEngine: taskContext.projectEngine || null
+      })
+      : null;
+    const testPlan = discovery
+      ? buildTestPlan(discovery, {
+        explicitCommand: taskContext.explicitCommand || null,
+        includeRelated: true,
+        includeFullSuite: true
+      })
+      : null;
+    const primaryStep = testPlan && testPlan.steps && testPlan.steps[0] ? testPlan.steps[0].command : null;
     return {
-      recommendedCommand: taskContext.explicitCommand || detected.command,
-      hasTests: Boolean(taskContext.explicitCommand || detected.hasTests),
-      source: detected.source
+      recommendedCommand: taskContext.explicitCommand || detected.command || primaryStep,
+      hasTests: Boolean(taskContext.explicitCommand || detected.hasTests || (discovery && discovery.hasTests)),
+      source: detected.source || (discovery && discovery.source) || null,
+      discovery,
+      testPlan
     };
   }
 }
