@@ -88,7 +88,7 @@ All workspace tasks run sequentially behind the unified Chat sidebar:
 - Hardened `openReportFile` path traversal validation, added `reportSaveFailed` feedback, `Allow Task` approval button, opaque `.permission-mode-menu`, and `.header-btn-group` spacing.
 
 ### Agent Correctness & Latency Optimizations
-- `ModelRouter.route()` skips live FreeLLMAPI discovery in `auto` mode and routes simple/inline -> `auto:fast`, default chat -> `auto`, agent/complex -> `auto:smart` (with automatic downgrade on timeout/parse error).
+- `ModelRouter.route()` skips live FreeLLMAPI discovery in `auto` mode; greetings route to `auto:fast` even when `auto` was saved as a manual model, use a compact prompt with a short deadline, and are limited to one fallback provider. The package preserves the existing `naveen.laven` extension identity and credentials.
 - `ModelDiscovery`: 120s cache TTL, 20s negative cache, 2.5s local FreeLLMAPI timeout, trimmed cache keys, `5 MB` cap for OpenRouter/HuggingFace.
 - Timeout caps: FreeLLMAPI `getUsage 15s -> 4s`, `complete 90s -> 45s`, `completeStream 45s -> 30s`; Ollama keeps its 300s local-CPU default while failing offline `ECONNREFUSED` immediately with `NETWORK_ERROR` cooldown; `UniversalFailoverService` skips discovery during failover with `maxAttempts = 8` and `90s` wall-clock cap.
 - Shared `ProjectUnderstandingEngine` in `TesterRole` / `TestVerificationEngine`, single bounded read & signal extraction, pre-scanned `allFiles` passed to text search, cached Python binary lookup (skipping Windows Store `9009` stub), negative/shared `__python__` executable cache, mtime-cached `ProviderManager` config, compact atomic `TaskPersistence` writes stripping `relevantFiles`/`content`, SHA-256 index cache filenames.

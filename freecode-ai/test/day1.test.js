@@ -42,6 +42,7 @@ async function runTestAsync(testName, fn) {
         assert.ok(fs.existsSync(pkgPath), "package.json does not exist");
         const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
         assert.ok(pkg.name === "laven" || pkg.name === "freecode-ai");
+        assert.strictEqual(`${pkg.publisher}.${pkg.name}`, "naveen.laven", "Extension identity must preserve existing Laven credentials and installation");
         assert.strictEqual(pkg.main, "./src/extension.js");
         assert.ok(pkg.contributes, "package.json missing contributes");
         assert.ok(pkg.contributes.commands, "package.json missing commands");

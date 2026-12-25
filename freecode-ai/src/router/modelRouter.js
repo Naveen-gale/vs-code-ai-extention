@@ -22,8 +22,11 @@ class ModelRouter {
       : {};
 
     if (providerId === PROVIDERS.FREELLMAPI) {
-      if (cfg.selectionMode === 'manual' && cfg.model) {
-        return { providerId, model: cfg.model, mode: 'manual', reason: 'Manual model selection' };
+      const selectedModel = cfg.model || request.model;
+      const isAutomaticModel = typeof selectedModel === 'string' &&
+        /^auto(?::(?:fast|smart))?$/i.test(selectedModel);
+      if (cfg.selectionMode === 'manual' && selectedModel && !isAutomaticModel) {
+        return { providerId, model: selectedModel, mode: 'manual', reason: 'Manual model selection' };
       }
 
       let model;
