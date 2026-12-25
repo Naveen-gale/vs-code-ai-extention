@@ -1395,9 +1395,8 @@
   const DEFAULT_MODELS = {
     freellmapi: [],
     gemini: [
-      { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash', description: 'Fast multimodal model', isFree: true },
-      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash', description: 'Next-gen multimodal model', isFree: true },
-      { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro', description: 'Complex reasoning model', isFree: true }
+      { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite', description: 'Stable low-latency model for chat and coding', isFree: true },
+      { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash (Preview)', description: 'Fast multimodal model for chat and coding', isFree: true }
     ],
     groq: [
       { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', description: 'Meta flagship model on Groq', isFree: true },

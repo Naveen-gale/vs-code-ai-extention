@@ -718,7 +718,15 @@ class ChatController {
           return { userMessage: userMsg, assistantMessage: assistantMsg };
         }
       }
-      const wrappedError = new Error(err.message);
+      const failures = failoverError && (failoverError.failures || failoverError.failoverAttempts);
+      let friendlyError = err.message;
+      if (Array.isArray(failures) && failures.length > 0) {
+        const reasons = failures
+          .map(item => `${item.providerName || item.providerId}:${item.model} (${item.category})`)
+          .join('; ');
+        friendlyError = `All eligible AI providers failed. ${reasons}`;
+      }
+      const wrappedError = new Error(friendlyError);
       wrappedError.classification = classification;
       if (failoverError) {
         wrappedError.allProvidersFailed = true;

@@ -7,7 +7,7 @@ const { request, HttpError } = require('../utils/httpClient');
 class GeminiProvider {
   constructor(options = {}) {
     this.apiKey = options.apiKey;
-    this.model = options.model || 'gemini-1.5-flash';
+    this.model = options.model || 'gemini-3.5-flash-lite';
     this.baseUrl = options.baseUrl || 'https://generativelanguage.googleapis.com';
     this.providerId = 'gemini';
   }

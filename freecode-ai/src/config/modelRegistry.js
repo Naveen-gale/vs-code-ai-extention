@@ -8,25 +8,17 @@ const MODEL_REGISTRY = {
   [PROVIDERS.FREELLMAPI]: [],
   [PROVIDERS.GEMINI]: [
     {
-      id: 'gemini-1.5-flash',
-      name: 'Gemini 1.5 Flash',
-      description: 'Fast and versatile multimodal model with 1M context window (Recommended).',
+      id: 'gemini-3.5-flash-lite',
+      name: 'Gemini 3.5 Flash-Lite',
+      description: 'Stable low-latency Gemini model for chat and coding.',
       contextWindow: 1048576,
       isDefault: true,
       isFree: true
     },
     {
-      id: 'gemini-1.5-pro',
-      name: 'Gemini 1.5 Pro',
-      description: 'High-capability model for complex reasoning and large codebases.',
-      contextWindow: 2097152,
-      isDefault: false,
-      isFree: true
-    },
-    {
-      id: 'gemini-2.0-flash-exp',
-      name: 'Gemini 2.0 Flash (Experimental)',
-      description: 'Next-gen experimental multimodal model with real-time speed.',
+      id: 'gemini-3-flash-preview',
+      name: 'Gemini 3 Flash (Preview)',
+      description: 'Fast multimodal model for chat and coding.',
       contextWindow: 1048576,
       isDefault: false,
       isFree: true

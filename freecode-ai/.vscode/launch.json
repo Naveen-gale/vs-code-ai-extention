@@ -6,8 +6,20 @@
       "type": "extensionHost",
       "request": "launch",
       "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}"
+      ],
+      "outFiles": [
+        "${workspaceFolder}/src/**/*.js"
+      ]
+    },
+    {
+      "name": "Run Laven Extension (Isolated Test Profile)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
         "--extensionDevelopmentPath=${workspaceFolder}",
-        "--disable-extension=naveen.laven"
+        "--user-data-dir=${env:TEMP}\\laven-extension-test-profile-012",
+        "--extensions-dir=${env:TEMP}\\laven-extension-dev-extensions-012"
       ],
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"

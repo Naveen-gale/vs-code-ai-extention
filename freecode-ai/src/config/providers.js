@@ -37,7 +37,7 @@ const PROVIDER_METADATA = {
     description: 'High-speed multimodal AI from Google.',
     requiresApiKey: true,
     apiKeyUrl: 'https://aistudio.google.com/app/apikey',
-    defaultModel: 'gemini-1.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     baseUrl: 'https://generativelanguage.googleapis.com',
     freeApi: true
   },
