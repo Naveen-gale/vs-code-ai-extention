@@ -15,6 +15,15 @@ const { ModelRouter } = require('../router/modelRouter');
 const { getDefaultModels } = require('../config/modelRegistry');
 const { UniversalFailoverService } = require('../providers/universalFailoverService');
 
+function isSimpleChatMessage(text) {
+  const normalized = String(text || '').trim().toLowerCase().replace(/[.!?]+$/, '');
+  return /^(?:hi|hello|hey|hi there|hello there|good morning|good afternoon|good evening|how are you|what's up|who are you|what can you do|thanks|thank you)$/.test(normalized);
+}
+
+const SIMPLE_CHAT_SYSTEM_PROMPT = 'You are Laven. Reply to the greeting in one short, friendly sentence.';
+const SIMPLE_CHAT_MAX_TOKENS = 64;
+const SIMPLE_CHAT_TIMEOUT_MS = 6000;
+
 class ChatController {
   /**
    * @param {object} options
@@ -89,11 +98,14 @@ class ChatController {
     }
 
     const cfg = await this.providerManager.getProviderConfiguration(this.activeProvider);
-    if (cfg.selectionMode === 'manual') {
-      return cfg.model || this.activeModel;
+    const selectedModel = cfg.model || this.activeModel;
+    const isAutomaticModel = typeof selectedModel === 'string' &&
+      /^auto(?::(?:fast|smart))?$/i.test(selectedModel);
+    if (cfg.selectionMode === 'manual' && selectedModel && !isAutomaticModel) {
+      return selectedModel;
     }
 
-    const isSimplePrompt = String(userText || '').length <= 120 && !/[\r\n]/.test(userText || '');
+    const isSimplePrompt = isSimpleChatMessage(userText);
     const router = new ModelRouter({
       providerManager: this.providerManager,
       secretManager: this.secretManager,
@@ -266,6 +278,10 @@ class ChatController {
     }
 
     const requestTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
+    const simpleChat = isSimpleChatMessage(trimmed);
+    const effectiveTimeoutMs = simpleChat
+      ? Math.min(requestTimeoutMs, SIMPLE_CHAT_TIMEOUT_MS)
+      : requestTimeoutMs;
 
     // 1. Check Cooldown — automatically fail over if another healthy provider is available
     if (this.usageTracker) {
@@ -351,9 +367,11 @@ class ChatController {
 
     // 4. Prepare conversation context with intelligent token compaction
     const rawHistory = this.messageManager.getMessages();
-    const preparedMessages = PromptBuilder.prepareMessages(rawHistory);
+    const preparedMessages = simpleChat
+      ? [{ role: 'user', content: trimmed }]
+      : PromptBuilder.prepareMessages(rawHistory);
     const tokensSaved = preparedMessages.tokensSaved || 0;
-    const systemPrompt = PromptBuilder.getSystemPrompt();
+    const systemPrompt = simpleChat ? SIMPLE_CHAT_SYSTEM_PROMPT : PromptBuilder.getSystemPrompt();
 
     // 5. Create Provider Instance
     const providerInstance = ProviderFactory.create(this.activeProvider, {
@@ -389,8 +407,8 @@ class ChatController {
       const response = await providerInstance.complete(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
-        maxTokens: 2048,
-        timeoutMs: requestTimeoutMs,
+        maxTokens: simpleChat ? SIMPLE_CHAT_MAX_TOKENS : 2048,
+        timeoutMs: effectiveTimeoutMs,
         signal: options.signal
       });
 
@@ -474,8 +492,9 @@ class ChatController {
           initialModel: effectiveModel,
           systemPrompt,
           tokensSaved,
-          timeoutMs: requestTimeoutMs,
-          totalTimeoutMs: 35000,
+          maxAttempts: simpleChat ? 2 : 4,
+          timeoutMs: effectiveTimeoutMs,
+          totalTimeoutMs: simpleChat ? effectiveTimeoutMs * 2 + 1000 : 35000,
           excludedModels: Array.from(failoverExcluded),
           excludedProviders: excludeProviderOnFailure ? [this.activeProvider] : [],
           onAttempt: options.onAttempt,
@@ -543,6 +562,7 @@ class ChatController {
     const trimmed = (userText || '').trim();
     if (!trimmed) throw new Error('Message cannot be empty.');
     if (!this.activeProvider) throw new Error('No AI provider configured.');
+    const simpleChat = isSimpleChatMessage(trimmed);
 
     const meta = PROVIDER_METADATA[this.activeProvider] || {};
     let apiKey = null;
@@ -574,8 +594,10 @@ class ChatController {
       model: this.activeModel
     });
     const rawHistory = this.messageManager.getMessages();
-    const preparedMessages = PromptBuilder.prepareMessages(rawHistory);
-    const systemPrompt = PromptBuilder.getSystemPrompt();
+    const preparedMessages = simpleChat
+      ? [{ role: 'user', content: trimmed }]
+      : PromptBuilder.prepareMessages(rawHistory);
+    const systemPrompt = simpleChat ? SIMPLE_CHAT_SYSTEM_PROMPT : PromptBuilder.getSystemPrompt();
 
     if (this.usageTracker) {
       await this.usageTracker.recordRequestStart(this.activeProvider, this.activeModel, {
@@ -589,7 +611,10 @@ class ChatController {
       if (typeof onChunk === 'function') onChunk(chunk, fullText);
     };
 
-    const streamTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
+    const requestedStreamTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
+    const streamTimeoutMs = simpleChat
+      ? Math.min(requestedStreamTimeoutMs, SIMPLE_CHAT_TIMEOUT_MS)
+      : requestedStreamTimeoutMs;
     try {
       if (typeof options.onAttempt === 'function') {
         options.onAttempt({
@@ -603,7 +628,7 @@ class ChatController {
       const response = await providerInstance.completeStream(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
-        maxTokens: 2048,
+        maxTokens: simpleChat ? SIMPLE_CHAT_MAX_TOKENS : 2048,
         timeoutMs: streamTimeoutMs,
         signal: options.signal
       }, guardedChunkHandler);
@@ -661,8 +686,9 @@ class ChatController {
             initialProvider: this.activeProvider,
             initialModel: effectiveModel,
             systemPrompt,
+            maxAttempts: simpleChat ? 2 : 4,
             timeoutMs: streamTimeoutMs,
-            totalTimeoutMs: 35000,
+            totalTimeoutMs: simpleChat ? streamTimeoutMs * 2 + 1000 : 35000,
             excludedModels: [`${this.activeProvider}:${effectiveModel}`, effectiveModel],
             excludedProviders: excludeProviderOnFailure ? [this.activeProvider] : [],
             onAttempt: options.onAttempt,

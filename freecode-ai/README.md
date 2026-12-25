@@ -34,12 +34,13 @@
 
 ## Overview
 
-**Laven** (package name: `freecode-ai`) is an open-source, privacy-first VS Code AI coding extension built strictly in **CommonJS JavaScript**. It combines:
+**Laven** (extension ID: `naveen.laven`) is an open-source, privacy-first VS Code AI coding extension built strictly in **CommonJS JavaScript**. It combines:
 
 - **One Unified Chat UI** (no duplicate Agent tabs or separate chat dashboards) that routes ordinary questions directly to Chat and workspace tasks to the Coding Agent.
 - **12 AI Provider Adapters** with encrypted `SecretStorage`, priority ordering, automatic model discovery, cooldowns, circuit breakers, and universal cross-provider failover.
 - **Stage 01–10 Autonomous Coding Agent** capable of project understanding, deep bug investigation, minimal approval-gated patching, terminal execution & repair loops, and automated test verification.
 - **Smart Inline Autocomplete (Ghost Text)** with adaptive debouncing, LRU caching, secret redaction, and local-first/hybrid/cloud quota strategies.
+- **Fast greeting handling** with a compact one-turn prompt, low output-token cap, short timeout, and at most one fallback provider.
 
 ---
 
@@ -148,7 +149,7 @@ Before UI redesign and marketplace packaging, a full audit across UI, providers,
 
 ### Agent Correctness & Latency Optimizations
 - **Faster Model Routing & Discovery**:
-  - `ModelRouter.route()` skips live FreeLLMAPI `/models` fetches in `auto` mode and routes simple/inline tasks to `auto:fast`, default chat tasks to `auto`, and agent/complex tasks to `auto:smart` (with automatic `auto:smart -> auto` downgrade on timeout or parse error).
+  - `ModelRouter.route()` skips live FreeLLMAPI `/models` fetches in `auto` mode; greetings use `auto:fast` even when `auto` was saved as a manual model, use a compact prompt with a short deadline, and are limited to one fallback provider. Other chat, agent, and complex routes retain their normal routing and failover.
   - `ModelDiscovery` added **120s positive cache**, **20s negative cache**, trimmed cache keys, **2.5s** local FreeLLMAPI loopback timeout, and `5 MB` response cap for OpenRouter/HuggingFace.
   - Lowered stalled FreeLLMAPI timeouts: `getUsage 15s -> 4s`, `complete 90s -> 45s`, `completeStream 45s -> 30s`; Ollama keeps the 300s local-CPU default timeout while failing offline `ECONNREFUSED` immediately with `NETWORK_ERROR` cooldown.
   - `UniversalFailoverService` skips live discovery during failover by default, enforces `maxAttempts = 8` and `90s` wall-clock deadline, and fixes `excludedModels` bare-vs-qualified matching.

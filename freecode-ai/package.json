@@ -1,9 +1,13 @@
 {
-  "name": "freecode-ai",
+  "name": "laven",
   "displayName": "FreeCode AI",
   "description": "A free-first AI coding assistant for Visual Studio Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "naveen",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Naveen-gale/vs-code-ai-extention.git"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },

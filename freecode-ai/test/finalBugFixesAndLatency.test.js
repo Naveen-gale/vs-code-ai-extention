@@ -150,6 +150,13 @@ async function test(name, fn) {
       assert.strictEqual((await router.route({ taskType: 'agent' })).model, 'auto:smart');
       assert.strictEqual((await router.route({ taskType: 'chat', complexity: 'complex' })).model, 'auto:smart');
       assert.strictEqual(fetchCalls, 0);
+
+      pm.getProviderConfiguration = async () => ({ selectionMode: 'manual', model: 'auto' });
+      assert.strictEqual((await router.route({ taskType: 'chat', complexity: 'simple' })).model, 'auto:fast');
+      pm.getProviderConfiguration = async () => ({ selectionMode: 'manual', model: 'auto:smart' });
+      assert.strictEqual((await router.route({ taskType: 'chat' })).model, 'auto');
+      pm.getProviderConfiguration = async () => ({ selectionMode: 'manual', model: 'custom-model' });
+      assert.strictEqual((await router.route({ taskType: 'chat', complexity: 'simple' })).model, 'custom-model');
     } finally {
       ModelDiscovery.fetchModels = origFetch;
     }
@@ -378,17 +385,19 @@ async function test(name, fn) {
       deleteApiKey: async (id) => secrets.delete(id)
     };
     const pm = new ProviderManager(state, sm);
-    await pm.setProviderConfiguration('freellmapi', { priority: 1, model: 'auto', selectionMode: 'auto', endpoint: 'http://127.0.0.1:31415/v1' });
+    await pm.setProviderConfiguration('freellmapi', { priority: 1, model: 'auto', selectionMode: 'manual', endpoint: 'http://127.0.0.1:31415/v1' });
     await pm.setProviderConfiguration('gemini', { priority: 2, model: 'gemini-1.5-flash' });
     await pm.setActiveProvider('freellmapi');
     const ut = new UsageTracker(state);
     const cc = new ChatController({ secretManager: sm, usageTracker: ut, providerManager: pm, initialProvider: 'freellmapi' });
 
     const calls = [];
+    const streamRequests = [];
     const origCreate = ProviderFactory.create;
     ProviderFactory.create = (providerId, opts = {}) => ({
-      completeStream: async () => {
+      completeStream: async (messages, config) => {
         calls.push(`stream:${providerId}:${opts.model}`);
+        streamRequests.push({ messages, config });
         const err = new Error('FreeLLMAPI request timed out');
         err.status = 408;
         throw err;
@@ -409,7 +418,30 @@ async function test(name, fn) {
       });
       assert.strictEqual(res.assistantMessage.content, 'Hello!');
       assert.strictEqual(attemptedModels[0], 'auto:fast', 'A short greeting must use the fast FreeLLMAPI route');
+      assert.deepStrictEqual(streamRequests[0].messages, [{ role: 'user', content: 'hi' }], 'Greeting request must omit old chat history');
+      assert.strictEqual(streamRequests[0].config.systemPrompt, 'You are Laven. Reply to the greeting in one short, friendly sentence.');
+      assert.strictEqual(streamRequests[0].config.maxTokens, 64, 'Greeting must use a small response limit');
+      assert.strictEqual(streamRequests[0].config.timeoutMs, 5000, 'Greeting timeout must honor the shorter caller deadline');
       assert.deepStrictEqual(calls, ['stream:freellmapi:auto:fast', 'complete:gemini:gemini-1.5-flash']);
+
+      await pm.setActiveProvider('freellmapi');
+      const failedChat = new ChatController({
+        secretManager: sm,
+        usageTracker: ut,
+        providerManager: pm,
+        initialProvider: 'freellmapi'
+      });
+      let simpleFailoverOptions = null;
+      failedChat._sendWithFailover = async (_messages, options) => {
+        simpleFailoverOptions = options;
+        throw new Error('No fallback response');
+      };
+      await assert.rejects(
+        failedChat.sendMessageStream('hello', () => {}, { timeoutMs: 5000 }),
+        /FreeLLMAPI request timed out/
+      );
+      assert.strictEqual(simpleFailoverOptions.maxAttempts, 2, 'Simple chat must try no more than one fallback provider');
+      assert.strictEqual(simpleFailoverOptions.totalTimeoutMs, 11000, 'Simple chat failover must have a bounded total deadline');
     } finally {
       ProviderFactory.create = origCreate;
     }
