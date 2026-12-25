@@ -202,9 +202,10 @@ class ModelDiscovery {
           description: m.description || 'Google Gemini model',
           contextWindow: m.inputTokenLimit || 1048576,
           isFree: true,
-          isDefault: id === 'gemini-1.5-flash'
+          isDefault: id === 'gemini-3.5-flash-lite'
         };
-      });
+      })
+      .filter(model => !/(?:^|[-_])tts(?:$|[-_])/i.test(model.id));
 
     return models.length > 0 ? models : fallback;
   }

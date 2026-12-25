@@ -162,6 +162,50 @@ async function test(name, fn) {
     }
   });
 
+  await test('4a. Gemini fallback uses supported chat models and skips saved TTS models', async () => {
+    const { UniversalFailoverService } = require('../src/providers/universalFailoverService');
+    const { getDefaultModelId } = require('../src/config/modelRegistry');
+    const providerManager = {
+      getConfiguredProviders: async () => ['gemini'],
+      getProviderConfiguration: async () => ({
+        model: 'gemini-2.5-flash-preview-tts',
+        selectionMode: 'manual'
+      })
+    };
+    const service = new UniversalFailoverService({
+      providerManager,
+      secretManager: { getApiKey: async () => 'test-key' },
+      fallbackManager: { getPriorityChain: async () => [{ id: 'gemini' }] }
+    });
+
+    assert.strictEqual(getDefaultModelId('gemini'), 'gemini-3.5-flash-lite');
+    const candidates = await service.getCandidates('gemini', null, { skipDiscovery: true });
+    assert.deepStrictEqual(
+      candidates.map(candidate => candidate.model),
+      ['gemini-3.5-flash-lite', 'gemini-3-flash-preview']
+    );
+
+    const originalFetch = global.fetch;
+    try {
+      global.fetch = async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: { get: () => null },
+        text: async () => JSON.stringify({
+          models: [
+            { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] }
+          ]
+        })
+      });
+      const discovered = await ModelDiscovery._fetchGeminiModels('test-key', []);
+      assert.deepStrictEqual(discovered.map(model => model.id), ['gemini-3.5-flash-lite']);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
   await test('5. VerificationEngine.verifySyntax catches real JS syntax errors', () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-vsyn-'));
     try {
@@ -386,7 +430,7 @@ async function test(name, fn) {
     };
     const pm = new ProviderManager(state, sm);
     await pm.setProviderConfiguration('freellmapi', { priority: 1, model: 'auto', selectionMode: 'manual', endpoint: 'http://127.0.0.1:31415/v1' });
-    await pm.setProviderConfiguration('gemini', { priority: 2, model: 'gemini-1.5-flash' });
+    await pm.setProviderConfiguration('gemini', { priority: 2, model: 'gemini-3.5-flash-lite' });
     await pm.setActiveProvider('freellmapi');
     const ut = new UsageTracker(state);
     const cc = new ChatController({ secretManager: sm, usageTracker: ut, providerManager: pm, initialProvider: 'freellmapi' });
@@ -422,7 +466,7 @@ async function test(name, fn) {
       assert.strictEqual(streamRequests[0].config.systemPrompt, 'You are Laven. Reply to the greeting in one short, friendly sentence.');
       assert.strictEqual(streamRequests[0].config.maxTokens, 64, 'Greeting must use a small response limit');
       assert.strictEqual(streamRequests[0].config.timeoutMs, 5000, 'Greeting timeout must honor the shorter caller deadline');
-      assert.deepStrictEqual(calls, ['stream:freellmapi:auto:fast', 'complete:gemini:gemini-1.5-flash']);
+      assert.deepStrictEqual(calls, ['stream:freellmapi:auto:fast', 'complete:gemini:gemini-3.5-flash-lite']);
 
       await pm.setActiveProvider('freellmapi');
       const failedChat = new ChatController({
@@ -434,11 +478,16 @@ async function test(name, fn) {
       let simpleFailoverOptions = null;
       failedChat._sendWithFailover = async (_messages, options) => {
         simpleFailoverOptions = options;
-        throw new Error('No fallback response');
+        const error = new Error('All eligible AI providers failed.');
+        error.failures = [
+          { providerName: 'Google Gemini', model: 'gemini-3.5-flash-lite', category: 'INVALID_API_KEY' },
+          { providerName: 'Groq', model: 'llama-3.3-70b-versatile', category: 'MODEL_NOT_FOUND' }
+        ];
+        throw error;
       };
       await assert.rejects(
         failedChat.sendMessageStream('hello', () => {}, { timeoutMs: 5000 }),
-        /FreeLLMAPI request timed out/
+        /All eligible AI providers failed\. Google Gemini:gemini-3\.5-flash-lite \(INVALID_API_KEY\); Groq:llama-3\.3-70b-versatile \(MODEL_NOT_FOUND\)/
       );
       assert.strictEqual(simpleFailoverOptions.maxAttempts, 2, 'Simple chat must try no more than one fallback provider');
       assert.strictEqual(simpleFailoverOptions.totalTimeoutMs, 11000, 'Simple chat failover must have a bounded total deadline');
@@ -471,14 +520,54 @@ async function test(name, fn) {
     }
   });
 
-  await test('18. Launch configs disable legacy extension and chat/agent avoid blind delays', async () => {
+  await test('17a. FreeLLMAPI streaming enforces a hard deadline when fetch ignores abort', async () => {
+    const { FreeLLMAPIProvider } = require('../src/providers/freeLLMAPIProvider');
+    const origFetch = global.fetch;
+    let requestSignal = null;
+    try {
+      global.fetch = (_url, options) => {
+        requestSignal = options.signal;
+        return new Promise(() => {});
+      };
+      const provider = new FreeLLMAPIProvider({
+        apiKey: 'flm-test',
+        model: 'auto:fast',
+        endpoint: 'http://127.0.0.1:31415/v1'
+      });
+      const started = Date.now();
+      let caught = null;
+      try {
+        await provider.completeStream([{ role: 'user', content: 'hi' }], { timeoutMs: 100 });
+      } catch (error) {
+        caught = error;
+      }
+
+      assert(caught, 'A stalled stream must reject instead of leaving chat pending');
+      assert.strictEqual(caught.code, 'TIMEOUT');
+      assert.strictEqual(caught.status, 408);
+      assert(requestSignal && requestSignal.aborted, 'The timed-out stream must abort its fetch');
+      assert(Date.now() - started < 1000, 'The stream must settle near its configured deadline');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  await test('18. Launch configs enable the development extension and chat/agent avoid blind delays', async () => {
     const rootLaunch = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '.vscode', 'launch.json'), 'utf8'));
     const extLaunch = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.vscode', 'launch.json'), 'utf8'));
     for (const cfg of [rootLaunch, extLaunch]) {
-      const args = Array.isArray(cfg.configurations && cfg.configurations[0] && cfg.configurations[0].args)
+      const firstConfig = cfg.configurations && cfg.configurations[0];
+      const args = Array.isArray(firstConfig && firstConfig.args)
         ? cfg.configurations[0].args
         : [];
-      assert(args.includes('--disable-extension=naveen.laven'), 'launch.json must disable conflicting legacy naveen.laven');
+      assert(args.some(arg => arg.startsWith('--extensionDevelopmentPath=')), 'launch.json must launch the development extension');
+      assert(!args.includes('--disable-extension=naveen.laven'), 'launch.json must not disable the extension being debugged');
+      const isolated = cfg.configurations.find(item => item.name === 'Run Laven Extension (Isolated Test Profile)');
+      assert(isolated, 'launch.json must provide an isolated test-profile configuration');
+      assert(isolated.args.some(arg => arg.startsWith('--extensionDevelopmentPath=')));
+      assert(!isolated.args.includes('--disable-extension=naveen.laven'));
+      assert(isolated.args.includes('--user-data-dir=${env:TEMP}\\laven-extension-test-profile-012'));
+      assert(isolated.args.includes('--extensions-dir=${env:TEMP}\\laven-extension-dev-extensions-012'));
     }
 
     const chatProviderSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'chatProvider.js'), 'utf8');
@@ -555,6 +644,54 @@ async function test(name, fn) {
     } finally {
       global.fetch = origFetch;
     }
+  });
+
+  await test('20a. Universal failover hard deadline settles even if provider ignores AbortSignal', async () => {
+    const { UniversalFailoverService } = require('../src/providers/universalFailoverService');
+    let providerSignal = null;
+    const providerManager = {
+      getConfiguredProviders: async () => ['groq'],
+      getProviderConfiguration: async () => ({ model: 'llama-3.3-70b-versatile' }),
+      setConnectionState: () => {}
+    };
+    const service = new UniversalFailoverService({
+      providerManager,
+      secretManager: { getApiKey: async () => 'gsk-test' },
+      fallbackManager: { getPriorityChain: async () => [] },
+      providerFactory: {
+        create: () => ({
+          complete: (_messages, config) => {
+            providerSignal = config.signal;
+            return new Promise(() => {});
+          }
+        })
+      },
+      healthMonitor: {
+        isCandidateAvailable: () => true,
+        recordFailure: () => {},
+        recordSuccess: () => {}
+      }
+    });
+
+    const started = Date.now();
+    let caught = null;
+    try {
+      await service.execute([{ role: 'user', content: 'hi' }], {
+        initialProvider: 'groq',
+        initialModel: 'llama-3.3-70b-versatile',
+        maxAttempts: 1,
+        timeoutMs: 10000,
+        totalTimeoutMs: 900
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    assert(caught, 'Expected the failover hard deadline to reject');
+    assert.strictEqual(caught.code, 'TIMEOUT');
+    assert.strictEqual(caught.status, 408);
+    assert(providerSignal && providerSignal.aborted, 'Deadline must abort the active provider request');
+    assert(Date.now() - started < 1500, 'Request must settle near totalTimeoutMs, not the provider timeout');
   });
 
   await test('21. ChatProvider unwraps onAttempt candidate, forwards Agent progress, and always clears spinner', async () => {

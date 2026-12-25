@@ -57,6 +57,10 @@ function modelMatchesRequirements(modelObj, options = {}) {
   return true;
 }
 
+function supportsGeminiChat(model) {
+  return !/(?:^|[-_])(?:tts|embedding|image|live|transcribe)(?:$|[-_])/i.test(model);
+}
+
 class UniversalFailoverService {
   /**
    * @param {object} deps
@@ -136,6 +140,7 @@ class UniversalFailoverService {
 
     const add = (providerId, model, metaObj, cfg, reason) => {
       if (!providerId || !model) return;
+      if (providerId === 'gemini' && !supportsGeminiChat(model)) return;
       if (excludedProviders.has(providerId)) return;
       const key = `${providerId}:${model}`;
       if (excludedModels.has(key)) return;
@@ -215,6 +220,78 @@ class UniversalFailoverService {
    * Execute an AI completion (or custom role executor) with automatic model & provider switching.
    */
   async execute(messages, options = {}) {
+    const totalTimeoutMs = Number.isFinite(options.totalTimeoutMs)
+      ? Math.max(1, options.totalTimeoutMs)
+      : 90000;
+    const controller = new AbortController();
+    const externalSignal = options.signal;
+    let timedOut = false;
+    let timeoutId = null;
+    let onExternalAbort = null;
+
+    const cancelError = () => {
+      const error = new Error('Request was cancelled.');
+      error.code = 'CANCELLED';
+      error.status = 499;
+      return error;
+    };
+
+    if (externalSignal && externalSignal.aborted) {
+      throw cancelError();
+    }
+
+    const operation = this._executeWithCandidates(messages, {
+      ...options,
+      totalTimeoutMs,
+      signal: controller.signal
+    });
+    operation.catch(() => {});
+
+    const deadline = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        const error = new Error(`Request timed out after ${totalTimeoutMs}ms.`);
+        error.code = 'TIMEOUT';
+        error.status = 408;
+        reject(error);
+      }, totalTimeoutMs);
+    });
+
+    let cancelled;
+    if (externalSignal) {
+      cancelled = new Promise((_, reject) => {
+        onExternalAbort = () => {
+          controller.abort();
+          reject(cancelError());
+        };
+        if (externalSignal.aborted) {
+          onExternalAbort();
+        } else {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      });
+    }
+
+    try {
+      return await Promise.race(cancelled ? [operation, deadline, cancelled] : [operation, deadline]);
+    } catch (error) {
+      if (timedOut) {
+        const timeoutError = new Error(`Request timed out after ${totalTimeoutMs}ms.`);
+        timeoutError.code = 'TIMEOUT';
+        timeoutError.status = 408;
+        throw timeoutError;
+      }
+      throw error;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (externalSignal && onExternalAbort) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  }
+
+  async _executeWithCandidates(messages, options = {}) {
     if (!this.providerManager) throw new Error('ProviderManager is not initialized.');
     if (options.signal && options.signal.aborted) {
       const cancelled = new Error('Request was cancelled.');

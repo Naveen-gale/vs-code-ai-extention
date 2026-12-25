@@ -90,7 +90,8 @@ All workspace tasks run sequentially behind the unified Chat sidebar:
 ### Agent Correctness & Latency Optimizations
 - `ModelRouter.route()` skips live FreeLLMAPI discovery in `auto` mode; greetings route to `auto:fast` even when `auto` was saved as a manual model, use a compact prompt with a short deadline, and are limited to one fallback provider. The package preserves the existing `naveen.laven` extension identity and credentials.
 - `ModelDiscovery`: 120s cache TTL, 20s negative cache, 2.5s local FreeLLMAPI timeout, trimmed cache keys, `5 MB` cap for OpenRouter/HuggingFace.
-- Timeout caps: FreeLLMAPI `getUsage 15s -> 4s`, `complete 90s -> 45s`, `completeStream 45s -> 30s`; Ollama keeps its 300s local-CPU default while failing offline `ECONNREFUSED` immediately with `NETWORK_ERROR` cooldown; `UniversalFailoverService` skips discovery during failover with `maxAttempts = 8` and `90s` wall-clock cap.
+- Timeout caps: FreeLLMAPI `getUsage 15s -> 4s`, `complete 90s -> 45s`, `completeStream 45s -> 30s`, including a hard deadline when the raw streaming fetch/body reader ignores cancellation; Ollama keeps its 300s local-CPU default while failing offline `ECONNREFUSED` immediately with `NETWORK_ERROR` cooldown; `UniversalFailoverService` skips discovery during failover and enforces a hard wall-clock deadline, including when an adapter ignores cancellation.
+- Gemini fallback now defaults to the current stable `gemini-3.5-flash-lite` model instead of retired 1.5 IDs, and excludes TTS-only models from chat candidates.
 - Shared `ProjectUnderstandingEngine` in `TesterRole` / `TestVerificationEngine`, single bounded read & signal extraction, pre-scanned `allFiles` passed to text search, cached Python binary lookup (skipping Windows Store `9009` stub), negative/shared `__python__` executable cache, mtime-cached `ProviderManager` config, compact atomic `TaskPersistence` writes stripping `relevantFiles`/`content`, SHA-256 index cache filenames.
 - Stage 10 skips full-suite `npm test` on localized single-file edits when targeted tests exist; narrowed `DeveloperRole` scaffold heuristics to keep single-file context compact.
 - Fixed `VerificationEngine.verifySyntax()` arguments, `ReviewerRole` consumption of Stage 10 `verificationRecord`, preservation of earlier failed/denied/blocked test runs, `executionLoop.js` Python vs npm install gating, `testDiscovery.js` / `projectKnowledgeGraph.js` token matching, `intentRouter.js` precedence & anaphoric context rules, `EMPTY_PLAN_RESPONSE`, task-scoped failover, `resolveSafeWorkspacePath` scaffold checks, `pausedPendingApproval` recovery, and `commandPolicy.js` `--flag=path` validation.
@@ -106,7 +107,7 @@ npm install
 npm test
 ```
 
-- **Local debugging**: Open in VS Code and press **`F5`** (`Launch FreeCode AI Extension`).
+- **Local debugging**: Open in VS Code and press **`F5`** (`Run Laven Extension`); use `Run Laven Extension (Isolated Test Profile)` to test in the separate temporary profile.
 - **Configuration defaults**: `laven.inline.debounceMs = 150`, `maxInputTokens = 800`, `maxOutputTokens = 48`, `maxConcurrentRequests = 2`, `completionMode = "hybrid"`.
 - **Automated suites**: 26 sequential suites in `freecode-ai/package.json` (`day1` through `stage10AutomatedTesting`) plus `finalBugFixesAndLatency.test.js`.
 - **Packaging**: `cd freecode-ai && npx @vscode/vsce package`.

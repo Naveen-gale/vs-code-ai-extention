@@ -9,6 +9,46 @@ function textContent(content) {
     .join('');
 }
 
+function withHardTimeout(operation, timeoutMs, signal, controller) {
+  let timeoutId;
+  let onAbort;
+  const request = Promise.resolve().then(operation).catch(error => {
+    if (error.name !== 'AbortError') throw error;
+    const timeoutError = new Error(signal && signal.aborted ? 'Request was aborted by user' : 'FreeLLMAPI request timed out');
+    timeoutError.status = signal && signal.aborted ? 499 : 408;
+    timeoutError.code = signal && signal.aborted ? 'CANCELLED' : 'TIMEOUT';
+    throw timeoutError;
+  });
+  request.catch(() => {});
+
+  const deadline = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort();
+      const error = new Error(`FreeLLMAPI request timed out after ${timeoutMs}ms.`);
+      error.status = 408;
+      error.code = 'TIMEOUT';
+      reject(error);
+    }, timeoutMs + 250);
+
+    if (signal) {
+      onAbort = () => {
+        controller.abort();
+        const error = new Error('Request was cancelled.');
+        error.status = 499;
+        error.code = 'CANCELLED';
+        reject(error);
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  return Promise.race([request, deadline]).finally(() => {
+    clearTimeout(timeoutId);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  });
+}
+
 /**
  * Normalize text extraction across /chat/completions, /responses, and /messages schemas.
  * Rejects empty, malformed, tool-call-only, or error payloads.
@@ -355,6 +395,12 @@ class FreeLLMAPIProvider {
     this._validateBaseUrl();
     const modelName = config.model || this.model;
     if (!modelName) throw new Error('No FreeLLMAPI model is selected.');
+    if (config.signal && config.signal.aborted) {
+      const error = new Error('Request was cancelled.');
+      error.status = 499;
+      error.code = 'CANCELLED';
+      throw error;
+    }
 
     const formattedMessages = [];
     if (config.systemPrompt) formattedMessages.push({ role: 'system', content: config.systemPrompt });
@@ -363,18 +409,11 @@ class FreeLLMAPIProvider {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs || 30000);
+    const timeoutMs = Number.isFinite(config.timeoutMs) && config.timeoutMs > 0 ? config.timeoutMs : 30000;
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const requestStartedAt = process.hrtime.bigint();
-    let onExternalAbort = null;
-    if (config.signal) {
-      if (config.signal.aborted) controller.abort();
-      else {
-        onExternalAbort = () => controller.abort();
-        config.signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
 
-    try {
+    return withHardTimeout(async () => {
       const response = await fetch(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: this._headers({ 'X-FreeLLM-Task-Type': config.taskType || 'chat' }),
@@ -517,19 +556,7 @@ class FreeLLMAPIProvider {
         throw interrupted;
       }
       return { text, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, isEstimated: true }, finishReason, model: modelName, provider: this.providerId };
-    } catch (error) {
-      if (error.name === 'AbortError') {
-        const timeoutError = new Error(config.signal?.aborted ? 'Request was aborted by user' : 'FreeLLMAPI request timed out');
-        timeoutError.status = config.signal?.aborted ? 499 : 408;
-        throw timeoutError;
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeoutId);
-      if (config.signal && onExternalAbort) {
-        config.signal.removeEventListener('abort', onExternalAbort);
-      }
-    }
+    }, timeoutMs, config.signal, controller).finally(() => clearTimeout(timeoutId));
   }
 }
 

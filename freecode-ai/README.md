@@ -136,6 +136,10 @@ Terminal execution permissions and code-edit approvals are **strictly separated*
 
 Before UI redesign and marketplace packaging, a full audit across UI, providers, router, HTTP client, and Stage 01–10 agent modules resolved the following issues:
 
+- **Bounded Provider Failover**: Enforced an end-to-end hard deadline and aborts in-flight provider work when the failover budget expires, including when a provider ignores its own timeout signal.
+- **Bounded FreeLLMAPI Streaming**: Added a hard deadline around the full streaming request, including response-body reads, so a stalled local router cannot leave chat in its loading state after AbortController cancellation.
+- **Visible Stream Failover Errors**: When every fallback fails after an initial streaming request, the chat reports each attempted provider, model, and failure category instead of hiding them behind the first provider timeout.
+- **Gemini Fallback Models**: Replaced retired Gemini 1.5 defaults with stable `gemini-3.5-flash-lite`, added `gemini-3-flash-preview` as fallback, and excluded TTS-only models from chat discovery and failover.
 ### Provider Section & UI Fixes
 - **Priority Overflow (OpenAI #12)**: Added `Priority 12 (Lowest)` to `#modal-priority-select` so OpenAI priority `12` no longer saves as `0` and outranks Priority `1`.
 - **Honest Connection Verification**: Added `fetchModelsWithMeta()` returning `{ models, live }` and emitted `live` on `modelsUpdated` so the modal only reports `"Connection verified"` on a live response.
@@ -152,7 +156,7 @@ Before UI redesign and marketplace packaging, a full audit across UI, providers,
   - `ModelRouter.route()` skips live FreeLLMAPI `/models` fetches in `auto` mode; greetings use `auto:fast` even when `auto` was saved as a manual model, use a compact prompt with a short deadline, and are limited to one fallback provider. Other chat, agent, and complex routes retain their normal routing and failover.
   - `ModelDiscovery` added **120s positive cache**, **20s negative cache**, trimmed cache keys, **2.5s** local FreeLLMAPI loopback timeout, and `5 MB` response cap for OpenRouter/HuggingFace.
   - Lowered stalled FreeLLMAPI timeouts: `getUsage 15s -> 4s`, `complete 90s -> 45s`, `completeStream 45s -> 30s`; Ollama keeps the 300s local-CPU default timeout while failing offline `ECONNREFUSED` immediately with `NETWORK_ERROR` cooldown.
-  - `UniversalFailoverService` skips live discovery during failover by default, enforces `maxAttempts = 8` and `90s` wall-clock deadline, and fixes `excludedModels` bare-vs-qualified matching.
+  - `UniversalFailoverService` skips live discovery during failover by default, enforces `maxAttempts = 8` and a hard wall-clock deadline even if an adapter never settles, filters non-chat Gemini TTS models, and fixes `excludedModels` bare-vs-qualified matching.
 - **Faster Agent Execution & Indexing**:
   - Shared `ProjectUnderstandingEngine` instance passed into `TesterRole` and `TestVerificationEngine` (no duplicate full-repo scan per task).
   - Single bounded `fs.openSync`/`fs.readSync` read and single signal extraction pass in `ProjectUnderstandingEngine.analyze()`.
@@ -231,7 +235,9 @@ cd vs-code-ai-extention/freecode-ai
 npm install
 npm test
 ```
-Press **`F5`** in VS Code (configuration: **"Launch FreeCode AI Extension"**) to open an Extension Development Host window.
+Press **`F5`** in VS Code (configuration: **"Run Laven Extension"**) to open an Extension Development Host window.
+
+To debug with a profile separate from your regular VS Code settings and credentials, select **"Run Laven Extension (Isolated Test Profile)"** in Run and Debug, then press **`F5`**. It uses a fresh extension-install directory so an installed package cannot shadow the workspace source, while the temporary user-data profile is reused to retain test settings and provider keys.
 
 ---
 
