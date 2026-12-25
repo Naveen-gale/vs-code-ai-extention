@@ -66,6 +66,7 @@ async function runTestAsync(testName, fn) {
     // 4. Mock VS Code environment to test extension activation
     const registeredCommands = new Map();
     const registeredViews = new Map();
+    const registeredInlineProviders = [];
     const messagesShown = [];
     const executedCommands = [];
     let quickPickItems = null;
@@ -104,6 +105,12 @@ async function runTestAsync(testName, fn) {
                     return registeredCommands.get(commandId)(...args);
                 }
                 return Promise.resolve();
+            }
+        },
+        languages: {
+            registerInlineCompletionItemProvider: (selector, provider) => {
+                registeredInlineProviders.push({ selector, provider });
+                return { dispose: () => {} };
             }
         },
         Uri: {
@@ -155,6 +162,14 @@ async function runTestAsync(testName, fn) {
     runTest("activate(context) executes cleanly", () => {
         extension.activate(mockContext);
         assert.ok(mockContext.subscriptions.length >= 4, "Subscriptions were not added to context");
+    });
+
+    runTest("Inline completion provider is registered during activation", () => {
+        assert.strictEqual(registeredInlineProviders.length, 1, "Inline completion provider was not registered");
+    });
+
+    runTest("Extension activates after startup so inline completion works before opening the sidebar", () => {
+        assert.ok(pkg.activationEvents.includes("onStartupFinished"), "onStartupFinished activation event is missing");
     });
 
     // 7. Verify registered view provider

@@ -14,6 +14,7 @@
   ],
   "main": "./src/extension.js",
   "activationEvents": [
+    "onStartupFinished",
     "onView:freecodeAI.sidebar",
     "onCommand:freecodeAI.openSidebar",
     "onCommand:freecodeAI.selectProvider",

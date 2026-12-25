@@ -11,6 +11,7 @@ const { PromptBuilder } = require('./promptBuilder');
 const { MessageManager } = require('./messageManager');
 const { ChatHistoryManager } = require('./chatHistoryManager');
 const { FallbackManager } = require('../router/fallbackManager');
+const { ModelRouter } = require('../router/modelRouter');
 const { getDefaultModels } = require('../config/modelRegistry');
 const { UniversalFailoverService } = require('../providers/universalFailoverService');
 
@@ -80,6 +81,30 @@ class ChatController {
         }
       }).catch(() => {});
     }
+  }
+
+  async _resolveChatModel(userText) {
+    if (!this.providerManager || this.activeProvider !== PROVIDERS.FREELLMAPI) {
+      return this.activeModel;
+    }
+
+    const cfg = await this.providerManager.getProviderConfiguration(this.activeProvider);
+    if (cfg.selectionMode === 'manual') {
+      return cfg.model || this.activeModel;
+    }
+
+    const isSimplePrompt = String(userText || '').length <= 120 && !/[\r\n]/.test(userText || '');
+    const router = new ModelRouter({
+      providerManager: this.providerManager,
+      secretManager: this.secretManager,
+      usageTracker: this.usageTracker
+    });
+    const route = await router.route({
+      providerId: this.activeProvider,
+      taskType: 'chat',
+      complexity: isSimplePrompt ? 'simple' : 'normal'
+    });
+    return route && route.model ? route.model : 'auto';
   }
 
   /**
@@ -308,14 +333,11 @@ class ChatController {
 
     // Determine endpoint for Ollama or Cloudflare
     let endpoint = this.ollamaEndpoint;
-    let effectiveModel = this.activeModel;
+    let effectiveModel = await this._resolveChatModel(trimmed);
     if (this.providerManager) {
       const cfg = await this.providerManager.getProviderConfiguration(this.activeProvider);
       if (cfg && cfg.endpoint) {
         endpoint = cfg.endpoint;
-      }
-      if (this.activeProvider === PROVIDERS.FREELLMAPI && cfg && cfg.selectionMode !== 'manual') {
-        effectiveModel = 'auto';
       }
     }
 
@@ -355,6 +377,15 @@ class ChatController {
 
     // 7. Execute Request with error tracking
     try {
+      if (typeof options.onAttempt === 'function') {
+        options.onAttempt({
+          candidate: {
+            providerId: this.activeProvider,
+            providerName: meta.name || this.activeProvider,
+            model: effectiveModel
+          }
+        });
+      }
       const response = await providerInstance.complete(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
@@ -522,13 +553,10 @@ class ChatController {
     }
 
     let endpoint = this.ollamaEndpoint;
-    let effectiveModel = this.activeModel;
+    let effectiveModel = await this._resolveChatModel(trimmed);
     if (this.providerManager) {
       const cfg = await this.providerManager.getProviderConfiguration(this.activeProvider);
       if (cfg && cfg.endpoint) endpoint = cfg.endpoint;
-      if (this.activeProvider === PROVIDERS.FREELLMAPI && cfg && cfg.selectionMode !== 'manual') {
-        effectiveModel = 'auto';
-      }
     }
     const providerInstance = ProviderFactory.create(this.activeProvider, {
       apiKey,
@@ -563,6 +591,15 @@ class ChatController {
 
     const streamTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
     try {
+      if (typeof options.onAttempt === 'function') {
+        options.onAttempt({
+          candidate: {
+            providerId: this.activeProvider,
+            providerName: meta.name || this.activeProvider,
+            model: effectiveModel
+          }
+        });
+      }
       const response = await providerInstance.completeStream(preparedMessages, {
         systemPrompt,
         model: effectiveModel,
