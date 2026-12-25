@@ -402,9 +402,14 @@ async function test(name, fn) {
       }
     });
     try {
-      const res = await cc.sendMessageStream('hi', () => {}, { timeoutMs: 5000 });
+      const attemptedModels = [];
+      const res = await cc.sendMessageStream('hi', () => {}, {
+        timeoutMs: 5000,
+        onAttempt: ({ candidate }) => attemptedModels.push(candidate.model)
+      });
       assert.strictEqual(res.assistantMessage.content, 'Hello!');
-      assert.deepStrictEqual(calls, ['stream:freellmapi:auto', 'complete:gemini:gemini-1.5-flash']);
+      assert.strictEqual(attemptedModels[0], 'auto:fast', 'A short greeting must use the fast FreeLLMAPI route');
+      assert.deepStrictEqual(calls, ['stream:freellmapi:auto:fast', 'complete:gemini:gemini-1.5-flash']);
     } finally {
       ProviderFactory.create = origCreate;
     }
