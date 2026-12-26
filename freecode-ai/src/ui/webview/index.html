@@ -96,13 +96,9 @@
 
     <!-- Input Area -->
     <footer class="input-area">
+      <div id="at-mention-menu" class="at-mention-menu" role="listbox" aria-label="Mention workspace file" style="display: none;"></div>
       <div class="input-row">
         <div class="composer-accessories">
-          <button id="btn-attach-file" type="button" class="composer-icon-btn" title="Attach file context" aria-label="Attach file context">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M13.5 7.5l-5.6 5.6a3.2 3.2 0 0 1-4.5-4.5l6.2-6.2a2.1 2.1 0 0 1 3 3l-6.2 6.2a1 1 0 0 1-1.4-1.4l5.5-5.5"/>
-            </svg>
-          </button>
           <div class="permission-control-wrap">
             <button id="btn-permission-mode" type="button" class="composer-icon-btn permission-mode-btn" data-mode="manual" title="Terminal Permission: Manual (click to change)" aria-label="Terminal permission mode: Manual" aria-haspopup="menu" aria-expanded="false">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -121,12 +117,12 @@
               </button>
               <button type="button" class="permission-mode-option" role="menuitemradio" aria-checked="false" data-mode="full_access">
                 <span class="perm-opt-title">Full Access</span>
-                <span class="perm-opt-desc">Broad execution (high-risk still confirmed)</span>
+                <span class="perm-opt-desc">Auto-run commands &amp; file edits (deletes/high-risk confirmed)</span>
               </button>
             </div>
           </div>
         </div>
-        <textarea id="prompt-input" rows="1" placeholder="Ask a question or describe a coding task... (Shift+Enter for new line)"></textarea>
+        <textarea id="prompt-input" rows="1" placeholder="Ask a question or type @ to mention a file... (Shift+Enter for new line)"></textarea>
         <button id="btn-send" class="send-btn">Send</button>
       </div>
     </footer>

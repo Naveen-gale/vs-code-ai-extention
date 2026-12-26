@@ -671,7 +671,7 @@ async function test(name, fn) {
     assert.strictEqual(result.id, taskIdSeen, 'Task ID must stay unchanged across failovers');
     assert.strictEqual(result.originalGoal, originalGoal, 'Original goal must stay intact');
     assert.strictEqual(result.status, AGENT_STATES.COMPLETED, `Expected COMPLETED, got ${result.status}: ${result.error}`);
-    assert.strictEqual(fileApprovalCount, 2, 'Stage 03 file_edit approval must be required for initial scaffold AND fix');
+    assert.strictEqual(fileApprovalCount, 0, 'Full Access must auto-approve safe workspace file creation & fixes without repeated popups');
     assert(fs.existsSync(path.join(ws, 'src', 'components', 'Sidebar.jsx')));
     assert(fs.existsSync(path.join(ws, 'src', 'components', 'TopNav.jsx')));
     assert(fs.existsSync(path.join(ws, 'src', 'components', 'StatsGrid.jsx')));

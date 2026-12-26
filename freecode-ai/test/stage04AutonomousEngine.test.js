@@ -414,7 +414,7 @@ async function test(name, fn) {
       providerFactory,
       stagePolicy: DEFAULT_STAGE_04_POLICY
     });
-    await controller.setTerminalPermissionMode(TerminalPermissionMode.FULL_ACCESS);
+    await controller.setTerminalPermissionMode(TerminalPermissionMode.WORKSPACE_AUTO);
 
     let fileApprovalRequested = false;
     let terminalApprovalRequested = false;
@@ -435,8 +435,8 @@ async function test(name, fn) {
       explicitCommand: 'node calc.test.js'
     });
 
-    assert.strictEqual(fileApprovalRequested, true, `Full Access must STILL demand Stage 03 file_edit approval (status=${result.status}, err=${result.error}, diag=${result.diagnosticError}, diagCmd=${JSON.stringify(result.executionSummary.commandsExecuted)})`);
-    assert.strictEqual(terminalApprovalRequested, false, 'Full Access should auto-run normal node calc.test.js');
+    assert.strictEqual(fileApprovalRequested, true, `Workspace Auto must STILL demand Stage 03 file_edit approval (status=${result.status}, err=${result.error}, diag=${result.diagnosticError}, diagCmd=${JSON.stringify(result.executionSummary.commandsExecuted)})`);
+    assert.strictEqual(terminalApprovalRequested, false, 'Workspace Auto should auto-run normal node calc.test.js');
     assert.strictEqual(result.status, AGENT_STATES.COMPLETED);
     assert.strictEqual(result.verificationSatisfied, true);
     assert(result.checkpoint && result.checkpoint.version === CHECKPOINT_VERSION);
