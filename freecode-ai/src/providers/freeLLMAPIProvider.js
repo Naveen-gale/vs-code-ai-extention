@@ -414,7 +414,11 @@ class FreeLLMAPIProvider {
     const requestStartedAt = process.hrtime.bigint();
 
     return withHardTimeout(async () => {
-      const response = await fetch(`${this.baseUrl}/chat/completions`, {
+      const targetUrl = `${this.baseUrl}/chat/completions`;
+      const fetchFn = typeof httpClient.getFetchForUrl === 'function'
+        ? httpClient.getFetchForUrl(targetUrl)
+        : fetch;
+      const response = await fetchFn(targetUrl, {
         method: 'POST',
         headers: this._headers({ 'X-FreeLLM-Task-Type': config.taskType || 'chat' }),
         body: JSON.stringify({

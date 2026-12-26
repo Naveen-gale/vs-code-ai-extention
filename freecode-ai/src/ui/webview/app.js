@@ -1593,14 +1593,25 @@
     });
   }
 
+  let saveTestConnResetTimer = null;
+
   function handleSaveAndTestConnection() {
     if (!modalTargetProvider) return;
 
     const providerInfo = cachedProvidersList.find(p => p.id === modalTargetProvider);
     const priorityVal = readModalPriority();
     const selectionMode = modalSelectionMode ? modalSelectionMode.value : 'manual';
+    const rawSelectedModel = modalModelSelect ? modalModelSelect.value : '';
+    const selectedModel = rawSelectedModel && !rawSelectedModel.startsWith('Loading') ? rawSelectedModel : undefined;
 
-    if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = true;
+    if (modalBtnSaveTestConn) {
+      modalBtnSaveTestConn.disabled = true;
+      if (saveTestConnResetTimer) clearTimeout(saveTestConnResetTimer);
+      saveTestConnResetTimer = setTimeout(() => {
+        if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = false;
+        saveTestConnResetTimer = null;
+      }, 17000);
+    }
 
     if (modalTargetProvider === 'ollama') {
       const endpoint = (modalEndpointInput && modalEndpointInput.value.trim()) || 'http://127.0.0.1:11434';
@@ -1610,6 +1621,7 @@
           command: 'saveAndTestConnection',
           provider: 'ollama',
           endpoint: endpoint,
+          model: selectedModel,
           priority: priorityVal,
           selectionMode
         });
@@ -1622,6 +1634,7 @@
       );
 
       if (!key && !isAlreadyConfigured) {
+        if (saveTestConnResetTimer) { clearTimeout(saveTestConnResetTimer); saveTestConnResetTimer = null; }
         if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = false;
         showModalAlert(`Please enter an API key for ${modalTargetProvider.toUpperCase()}.`, 'error');
         return;
@@ -1631,7 +1644,9 @@
         ? modalEndpointInput.value.trim()
         : undefined;
 
-      showModalAlert(`Testing connection for ${modalTargetProvider.toUpperCase()}...`, 'info');
+      showModalAlert(key
+        ? `Saving credentials and testing ${modalTargetProvider.toUpperCase()}...`
+        : `Testing connection for ${modalTargetProvider.toUpperCase()}...`, 'info');
 
       if (vscode) {
         vscode.postMessage({
@@ -1639,6 +1654,7 @@
           provider: modalTargetProvider,
           apiKey: key || undefined,
           endpoint: endpointVal,
+          model: selectedModel,
           priority: priorityVal,
           selectionMode
         });
@@ -1959,9 +1975,9 @@
     dashRateLimits.textContent = stats.rateLimitErrors || 0;
     dashFailedReqs.textContent = `${stats.failedRequests || 0} failed requests`;
 
-    dashTotalTokens.textContent = tokens.total.toLocaleString();
-    dashPromptTokens.textContent = tokens.prompt.toLocaleString();
-    dashCompTokens.textContent = tokens.completion.toLocaleString();
+    dashTotalTokens.textContent = (tokens.total ?? 0).toLocaleString();
+    dashPromptTokens.textContent = (tokens.prompt ?? 0).toLocaleString();
+    dashCompTokens.textContent = (tokens.completion ?? 0).toLocaleString();
 
     if (tokens.reported > 0 && tokens.estimated === 0) {
       dashTokenType.textContent = 'Exact tokens reported by provider API.';
@@ -1984,7 +2000,16 @@
     }
 
     // Velocity & API Limit Guard
-    const velocity = data.velocity || { rpm: 0, tpm: 0, maxRpm: 30, maxTpm: 6000, status: 'Optimal', headroomPercent: 100, description: 'Standard Tier' };
+    const rawVel = data.velocity || {};
+    const velocity = {
+      rpm: Number.isFinite(rawVel.rpm) ? rawVel.rpm : 0,
+      tpm: Number.isFinite(rawVel.tpm) ? rawVel.tpm : 0,
+      maxRpm: Number.isFinite(rawVel.maxRpm) ? rawVel.maxRpm : 30,
+      maxTpm: Number.isFinite(rawVel.maxTpm) ? rawVel.maxTpm : 6000,
+      status: rawVel.status || 'Optimal',
+      headroomPercent: Number.isFinite(rawVel.headroomPercent) ? rawVel.headroomPercent : 100,
+      description: rawVel.description || 'Standard Tier'
+    };
     if (dashRpm) dashRpm.textContent = velocity.rpm;
     if (dashMaxRpm) dashMaxRpm.textContent = velocity.maxRpm.toLocaleString();
     if (dashTpm) dashTpm.textContent = velocity.tpm.toLocaleString();
@@ -2198,10 +2223,14 @@
         break;
 
       case 'connectionResult':
+        if (saveTestConnResetTimer) {
+          clearTimeout(saveTestConnResetTimer);
+          saveTestConnResetTimer = null;
+        }
         if (modalBtnSaveTestConn) modalBtnSaveTestConn.disabled = false;
         if (manageModal.style.display === 'flex') {
           showModalAlert(msg.message, msg.success ? 'success' : 'error');
-          if (msg.success && modalApiKeyInput && modalTargetProvider === msg.provider) {
+          if ((msg.success || msg.credentialsSaved) && modalApiKeyInput && modalTargetProvider === msg.provider) {
             modalApiKeyInput.value = '';
           }
         } else {

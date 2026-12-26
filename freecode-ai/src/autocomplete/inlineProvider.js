@@ -796,8 +796,7 @@ function registerInlineProvider(context, deps) {
   if (vscode.languages && typeof vscode.languages.registerInlineCompletionItemProvider === 'function') {
     disposable = vscode.languages.registerInlineCompletionItemProvider(
       [
-        { pattern: '**' },
-        { scheme: 'file' },
+        { scheme: 'file', pattern: '**' },
         { scheme: 'untitled' }
       ],
       provider
