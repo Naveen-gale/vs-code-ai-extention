@@ -14,6 +14,40 @@ class HttpError extends Error {
 
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 
+const INITIAL_VSCODE_FETCH = (
+  typeof globalThis !== 'undefined' &&
+  typeof globalThis.__vscodeOriginalFetch === 'function' &&
+  typeof globalThis.__vscodePatchedFetch === 'function' &&
+  typeof globalThis.fetch === 'function'
+) ? globalThis.fetch : null;
+
+function isLoopbackUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    const host = String(parsed.hostname || '').toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Select Node's unpatched fetch for loopback URLs inside VS Code Extension Host
+ * so local services bypass Renderer resolveProxy IPC, while preserving mocked fetch in tests.
+ */
+function getFetchForUrl(url) {
+  if (
+    INITIAL_VSCODE_FETCH &&
+    typeof globalThis !== 'undefined' &&
+    globalThis.fetch === INITIAL_VSCODE_FETCH &&
+    typeof globalThis.__vscodeOriginalFetch === 'function' &&
+    isLoopbackUrl(url)
+  ) {
+    return globalThis.__vscodeOriginalFetch;
+  }
+  return fetch;
+}
+
 async function readResponseText(response, maxResponseBytes) {
   const contentLength = response.headers && typeof response.headers.get === 'function'
     ? Number(response.headers.get('content-length'))
@@ -101,7 +135,8 @@ async function request(url, options = {}, timeoutMs = 30000) {
       ? Math.floor(configuredMaxResponseBytes)
       : DEFAULT_MAX_RESPONSE_BYTES;
 
-    const response = await fetch(url, {
+    const fetchFn = getFetchForUrl(url);
+    const response = await fetchFn(url, {
       ...fetchOptions,
       headers,
       signal: controller.signal
@@ -221,5 +256,7 @@ async function request(url, options = {}, timeoutMs = 30000) {
 
 module.exports = {
   request,
-  HttpError
+  HttpError,
+  getFetchForUrl,
+  isLoopbackUrl
 };

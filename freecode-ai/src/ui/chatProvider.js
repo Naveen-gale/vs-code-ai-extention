@@ -118,12 +118,20 @@ class ChatProvider {
       vscode.Uri.file(mediaPath)
     ];
 
+    webviewView.webview.html = this.getHtml(webviewView.webview);
+
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: resourceRoots
     };
 
-    webviewView.webview.html = this.getHtml(webviewView.webview);
+    if (typeof webviewView.onDidDispose === 'function') {
+      webviewView.onDidDispose(() => {
+        if (this._view === webviewView) {
+          this._view = null;
+        }
+      });
+    }
 
     webviewView.webview.onDidReceiveMessage(async (message) => {
       try {
@@ -144,7 +152,12 @@ class ChatProvider {
    */
   postMessage(message) {
     if (this._view && this._view.webview && typeof this._view.webview.postMessage === 'function') {
-      this._view.webview.postMessage(message);
+      try {
+        const res = this._view.webview.postMessage(message);
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch (_) {}
     }
   }
 
@@ -383,35 +396,51 @@ class ChatProvider {
         const endpoint = message.endpoint;
         const priority = message.priority;
         const selectionMode = message.selectionMode;
+        const model = typeof message.model === 'string' &&
+          message.model.trim() &&
+          !message.model.trim().startsWith('Loading')
+          ? message.model.trim()
+          : undefined;
+        let credentialsSaved = false;
 
         if (prov === PROVIDERS.OLLAMA) {
-          if (endpoint !== undefined) {
+          if (endpoint !== undefined || model !== undefined) {
             await this.handleSaveEndpoint(endpoint || 'http://127.0.0.1:11434', {
               activate: false,
+              model,
               priority,
               selectionMode,
               skipFetchModels: true,
               silentSave: true
             });
+            credentialsSaved = endpoint !== undefined;
           }
         } else if (key) {
           await this.handleSaveApiKey(prov, key, {
             activate: false,
+            model,
             priority,
             endpoint,
             selectionMode,
             skipFetchModels: true,
             silentSave: true
           });
+          credentialsSaved = true;
         } else if (this.providerManager) {
           const updateData = {};
+          if (model !== undefined) updateData.model = model;
           if (priority !== undefined) updateData.priority = Number(priority);
           if (selectionMode !== undefined) updateData.selectionMode = selectionMode;
           if (endpoint !== undefined && (prov === PROVIDERS.CLOUDFLARE || prov === PROVIDERS.NVIDIA || prov === PROVIDERS.FREELLMAPI)) {
             updateData.endpoint = endpoint;
+            credentialsSaved = true;
           }
           if (Object.keys(updateData).length > 0) {
             await this.providerManager.setProviderConfiguration(prov, updateData);
+          }
+          if (model && this.chatController && this.chatController.activeProvider === prov) {
+            await this.chatController.setModel(model);
+            await this.sendStateUpdate();
           }
         }
 
@@ -420,7 +449,7 @@ class ChatProvider {
           effectiveKey = await this.secretManager.getApiKey(prov);
         }
 
-        const testRes = await this.handleTestConnection(prov, endpoint, effectiveKey);
+        const testRes = await this.handleTestConnection(prov, endpoint, effectiveKey, { credentialsSaved });
         if (!testRes || testRes.success) {
           await this.handleFetchModels(prov, effectiveKey, endpoint, { forceRefresh: true });
         }
@@ -1066,18 +1095,29 @@ class ChatProvider {
     if (this.chatController) {
       await this.chatController.setProvider(providerId);
     }
-    const models = await this.getModelsForProvider(providerId);
-
-    this.postMessage({
-      type: 'modelsUpdated',
-      provider: providerId,
-      models,
-      activeModel: this.chatController ? this.chatController.activeModel : null
-    });
 
     await this.sendStateUpdate();
     await this.sendProvidersList();
     this._updateStatusBar();
+
+    const { getDefaultModels } = require('../config/modelRegistry');
+    this.postMessage({
+      type: 'modelsUpdated',
+      provider: providerId,
+      models: getDefaultModels(providerId) || [],
+      activeModel: this.chatController ? this.chatController.activeModel : null
+    });
+
+    this.getModelsForProvider(providerId).then((models) => {
+      if (this.chatController && this.chatController.activeProvider === providerId) {
+        this.postMessage({
+          type: 'modelsUpdated',
+          provider: providerId,
+          models,
+          activeModel: this.chatController.activeModel
+        });
+      }
+    }).catch(() => {});
   }
 
   async handleSaveApiKey(providerId, apiKey, options = {}) {
@@ -1209,8 +1249,9 @@ class ChatProvider {
     this._updateStatusBar();
   }
 
-  async handleTestConnection(providerId, customEndpoint = null, customApiKey = null) {
+  async handleTestConnection(providerId, customEndpoint = null, customApiKey = null, options = {}) {
     const meta = PROVIDER_METADATA[providerId] || {};
+    const credentialsSaved = Boolean(options && options.credentialsSaved);
     let apiKey = customApiKey;
 
     if (!apiKey && meta.requiresApiKey && this.secretManager) {
@@ -1261,11 +1302,19 @@ class ChatProvider {
         }
       }
 
+      const savedLabel = providerId === PROVIDERS.OLLAMA ? 'Endpoint' : 'API key';
+      const displayMessage = credentialsSaved
+        ? (res.success
+          ? `${savedLabel} saved for ${meta.name || providerId}. ${res.message}`
+          : `${savedLabel} saved for ${meta.name || providerId}, but connection test failed: ${res.message}`)
+        : res.message;
+
       this.postMessage({
         type: 'connectionResult',
         provider: providerId,
         success: res.success,
-        message: res.message
+        credentialsSaved,
+        message: displayMessage
       });
 
       await this.sendProvidersList();
@@ -1274,14 +1323,19 @@ class ChatProvider {
       if (this.providerManager) {
         this.providerManager.setConnectionState(providerId, 'error');
       }
+      const errMsg = err.message || 'Connection test failed.';
+      const savedLabel = providerId === PROVIDERS.OLLAMA ? 'Endpoint' : 'API key';
       this.postMessage({
         type: 'connectionResult',
         provider: providerId,
         success: false,
-        message: err.message || 'Connection test failed.'
+        credentialsSaved,
+        message: credentialsSaved
+          ? `${savedLabel} saved for ${meta.name || providerId}, but connection test failed: ${errMsg}`
+          : errMsg
       });
       await this.sendProvidersList();
-      return { success: false, message: err.message || 'Connection test failed.' };
+      return { success: false, message: errMsg };
     }
   }
 
@@ -1522,6 +1576,12 @@ class ChatProvider {
     const htmlPath = path.join(webviewDir, 'index.html');
 
     let html = fs.readFileSync(htmlPath, 'utf8');
+
+    const cspSource = webview && webview.cspSource ? String(webview.cspSource) : '';
+    const cspMeta = cspSource
+      ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; font-src ${cspSource}; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource};">`
+      : '';
+    html = html.replace('<!-- LAVEN_CSP_META -->', cspMeta);
 
     if (webview && typeof webview.asWebviewUri === 'function') {
       const styleUri = webview.asWebviewUri(vscode.Uri.file(path.join(webviewDir, 'style.css')));

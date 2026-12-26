@@ -409,23 +409,41 @@ class ProviderManager {
   /**
    * Get detailed status for a provider (safe for UI display).
    * @param {string} providerId
+   * @param {object} [precomputed]
    * @returns {Promise<object>}
    */
-  async getProviderStatus(providerId) {
+  async getProviderStatus(providerId, precomputed = null) {
     const meta = PROVIDER_METADATA[providerId] || { id: providerId, name: providerId };
-    const isConfigured = await this.isProviderConfigured(providerId);
+    const loadedConfig = precomputed && precomputed.loadedConfig ? precomputed.loadedConfig : this._loadConfig();
+    let isConfigured = false;
     let maskedKey = 'Not configured';
 
     if (meta.requiresApiKey) {
-      if (isConfigured && this.secretManager) {
-        maskedKey = await this.secretManager.getMaskedKey(providerId);
+      if (this.secretManager && typeof this.secretManager.getApiKey === 'function') {
+        const key = await this.secretManager.getApiKey(providerId);
+        isConfigured = Boolean(key && String(key).trim().length > 0);
+        if (isConfigured) {
+          maskedKey = typeof this.secretManager.getMaskedKey === 'function'
+            ? (typeof this.secretManager._maskKey === 'function'
+              ? this.secretManager._maskKey(key)
+              : await this.secretManager.getMaskedKey(providerId))
+            : 'Configured';
+        }
+      } else {
+        isConfigured = await this.isProviderConfigured(providerId);
+        if (isConfigured && this.secretManager) {
+          maskedKey = await this.secretManager.getMaskedKey(providerId);
+        }
       }
     } else {
+      isConfigured = Boolean(loadedConfig[providerId] && (loadedConfig[providerId].configured || loadedConfig[providerId].endpoint || loadedConfig[providerId].model));
       maskedKey = isConfigured ? 'Local (No key required)' : 'Not configured';
     }
 
-    const config = await this.getProviderConfiguration(providerId);
-    const activeProvider = await this.getValidatedActiveProvider();
+    const config = this._formatProviderConfiguration(providerId, loadedConfig);
+    const activeProvider = precomputed && 'activeProvider' in precomputed
+      ? precomputed.activeProvider
+      : await this.getValidatedActiveProvider();
     const liveConnState = this._connectionStates.get(providerId);
 
     // Calculate overall connection status
@@ -469,11 +487,11 @@ class ProviderManager {
    */
   async getAllProviderStatuses() {
     const providers = Object.values(PROVIDERS);
-    const statuses = [];
-    for (const p of providers) {
-      statuses.push(await this.getProviderStatus(p));
-    }
-    return statuses;
+    const loadedConfig = this._loadConfig();
+    const activeProvider = await this.getValidatedActiveProvider();
+    return await Promise.all(
+      providers.map(p => this.getProviderStatus(p, { activeProvider, loadedConfig }))
+    );
   }
 
   /**

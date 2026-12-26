@@ -7,11 +7,13 @@
       "request": "launch",
       "args": [
         "--extensionDevelopmentPath=${workspaceFolder}/freecode-ai",
-        "--disable-extension=loczek.next-js-ts-snippets"
+        "--disable-extensions",
+        "--skip-welcome",
+        "--skip-release-notes"
       ],
-      "outFiles": [
-        "${workspaceFolder}/freecode-ai/src/**/*.js"
-      ]
+      "experimentalNetworking": "off",
+      "sourceMaps": false,
+      "outFiles": []
     },
     {
       "name": "Run Laven Extension (Isolated Test Profile)",
@@ -19,13 +21,14 @@
       "request": "launch",
       "args": [
         "--extensionDevelopmentPath=${workspaceFolder}/freecode-ai",
-        "--user-data-dir=${env:TEMP}\\laven-extension-test-profile-012",
-        "--extensions-dir=${env:TEMP}\\laven-extension-dev-extensions-012",
-        "--disable-extension=loczek.next-js-ts-snippets"
+        "--profile-temp",
+        "--disable-extensions",
+        "--skip-welcome",
+        "--skip-release-notes"
       ],
-      "outFiles": [
-        "${workspaceFolder}/freecode-ai/src/**/*.js"
-      ]
+      "experimentalNetworking": "off",
+      "sourceMaps": false,
+      "outFiles": []
     }
   ]
 }

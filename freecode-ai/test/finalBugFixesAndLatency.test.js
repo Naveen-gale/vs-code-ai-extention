@@ -552,7 +552,7 @@ async function test(name, fn) {
     }
   });
 
-  await test('18. Launch configs enable the development extension and chat/agent avoid blind delays', async () => {
+  await test('18. Launch configs enable the development extension cleanly and chat/agent avoid blind delays', async () => {
     const rootLaunch = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '.vscode', 'launch.json'), 'utf8'));
     const extLaunch = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.vscode', 'launch.json'), 'utf8'));
     for (const cfg of [rootLaunch, extLaunch]) {
@@ -562,12 +562,19 @@ async function test(name, fn) {
         : [];
       assert(args.some(arg => arg.startsWith('--extensionDevelopmentPath=')), 'launch.json must launch the development extension');
       assert(!args.includes('--disable-extension=naveen.laven'), 'launch.json must not disable the extension being debugged');
+      assert(args.includes('--disable-extensions'), 'launch.json must disable heavy third-party extensions during F5 local dev');
+      assert.strictEqual(firstConfig.experimentalNetworking, 'off', 'F5 launch config should disable experimental network inspection overhead');
+      assert.strictEqual(firstConfig.sourceMaps, false, 'CommonJS launch config must disable sourceMaps scanning');
       const isolated = cfg.configurations.find(item => item.name === 'Run Laven Extension (Isolated Test Profile)');
       assert(isolated, 'launch.json must provide an isolated test-profile configuration');
       assert(isolated.args.some(arg => arg.startsWith('--extensionDevelopmentPath=')));
       assert(!isolated.args.includes('--disable-extension=naveen.laven'));
-      assert(isolated.args.includes('--user-data-dir=${env:TEMP}\\laven-extension-test-profile-012'));
-      assert(isolated.args.includes('--extensions-dir=${env:TEMP}\\laven-extension-dev-extensions-012'));
+      assert(isolated.args.includes('--disable-extensions'), 'Isolated F5 launch config must disable third-party extensions');
+      assert(isolated.args.includes('--profile-temp'), 'F5 isolated config must use --profile-temp instead of ignored --user-data-dir');
+      assert(!isolated.args.some(arg => arg.startsWith('--user-data-dir=')), 'F5 extensionHost ignores --user-data-dir');
+      assert(!isolated.args.some(arg => arg.startsWith('--extensions-dir=')), 'F5 extensionHost must not point --extensions-dir to missing temp folder');
+      assert.strictEqual(isolated.experimentalNetworking, 'off', 'Isolated F5 launch config must disable experimental network inspection');
+      assert.strictEqual(isolated.sourceMaps, false, 'Isolated F5 launch config must disable sourceMaps scanning');
     }
 
     const chatProviderSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'chatProvider.js'), 'utf8');
@@ -582,6 +589,47 @@ async function test(name, fn) {
 
     const agentCtrlSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'agent', 'agentController.js'), 'utf8');
     assert(agentCtrlSrc.includes('if (contextManager && (needsPlannerLlm || investigationOnly))'), 'agentController must skip full repo refresh on fast-path tasks');
+  });
+
+  await test('23. Local dev fixes: inline selector scheme, webview CSP, fast switchProvider, and bounded SecretStorage reads', async () => {
+    const inlineSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'autocomplete', 'inlineProvider.js'), 'utf8');
+    assert(!inlineSrc.includes("{ pattern: '**' }"), 'Inline selector must include scheme to avoid VS Code host warnings');
+    assert(inlineSrc.includes("{ scheme: 'file', pattern: '**' }"), 'Inline selector should specify file scheme');
+
+    const { ChatProvider } = require('../src/ui/chatProvider');
+    const cp = new ChatProvider({
+      extensionUri: { fsPath: path.join(__dirname, '..') },
+      chatController: null,
+      secretManager: null,
+      usageTracker: null,
+      providerManager: null
+    });
+    const fakeWebview = {
+      cspSource: 'https://test.vscode-cdn.net',
+      asWebviewUri: (u) => `vscode-webview://host/${path.basename(u.fsPath)}`
+    };
+    const renderedHtml = cp.getHtml(fakeWebview);
+    assert(renderedHtml.includes('http-equiv="Content-Security-Policy"'), 'Rendered webview HTML must include CSP meta tag');
+    assert(renderedHtml.includes('https://test.vscode-cdn.net'), 'CSP meta tag must reference webview.cspSource');
+    assert(!renderedHtml.includes('<!-- LAVEN_CSP_META -->'), 'CSP placeholder must be replaced');
+
+    let secretGets = 0;
+    const { ProviderManager } = require('../src/providers/providerManager');
+    const mem = new Map();
+    const pm = new ProviderManager(
+      { globalState: { get: (k, d) => (mem.has(k) ? mem.get(k) : d), update: async (k, v) => { mem.set(k, v); } } },
+      {
+        getApiKey: async (id) => { secretGets += 1; return id === 'gemini' ? 'AIzaMock1234567890' : null; },
+        hasApiKey: async (id) => id === 'gemini',
+        getMaskedKey: async () => 'AIza...7890',
+        _maskKey: () => 'AIza...7890'
+      }
+    );
+    await pm.setActiveProvider('gemini');
+    secretGets = 0;
+    const statuses = await pm.getAllProviderStatuses();
+    assert.strictEqual(statuses.length, 12);
+    assert(secretGets <= 12, `Expected <= 12 SecretStorage reads during getAllProviderStatuses, got ${secretGets}`);
   });
 
   await test('19. GeminiProvider bounds thinkingConfig on Gemini 3/2.5 and falls back on HTTP 400 rejection', async () => {
@@ -896,6 +944,101 @@ async function test(name, fn) {
     } finally {
       fs.rmSync(tmpWs, { recursive: true, force: true });
     }
+  });
+
+  await test('24. Loopback fetch bypasses VS Code proxy wrapper cleanly and saveAndTestConnection persists model & reports saved credentials on failure', async () => {
+    const httpClientModulePath = require.resolve('../src/utils/httpClient');
+    const origModule = require.cache[httpClientModulePath];
+    const origFetch = globalThis.fetch;
+    const origVsOrig = globalThis.__vscodeOriginalFetch;
+    const origVsPatched = globalThis.__vscodePatchedFetch;
+    try {
+      const vsOrigMock = async () => ({ ok: true });
+      const vsPatchedWrapper = async () => ({ ok: true });
+      globalThis.__vscodeOriginalFetch = vsOrigMock;
+      globalThis.__vscodePatchedFetch = vsPatchedWrapper;
+      globalThis.fetch = vsPatchedWrapper;
+      delete require.cache[httpClientModulePath];
+      const freshHttp = require('../src/utils/httpClient');
+      assert.strictEqual(freshHttp.isLoopbackUrl('http://127.0.0.1:31415/v1/models'), true);
+      assert.strictEqual(freshHttp.isLoopbackUrl('http://localhost:11434/api/tags'), true);
+      assert.strictEqual(freshHttp.isLoopbackUrl('https://generativelanguage.googleapis.com/v1beta/models'), false);
+      assert.strictEqual(freshHttp.getFetchForUrl('http://127.0.0.1:31415/v1/models'), vsOrigMock);
+      assert.strictEqual(freshHttp.getFetchForUrl('https://generativelanguage.googleapis.com/v1beta/models'), vsPatchedWrapper);
+
+      const unitTestMock = async () => ({ ok: true });
+      globalThis.fetch = unitTestMock;
+      assert.strictEqual(freshHttp.getFetchForUrl('http://127.0.0.1:31415/v1/models'), unitTestMock, 'Mocked global.fetch must take precedence in tests');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origVsOrig === undefined) delete globalThis.__vscodeOriginalFetch;
+      else globalThis.__vscodeOriginalFetch = origVsOrig;
+      if (origVsPatched === undefined) delete globalThis.__vscodePatchedFetch;
+      else globalThis.__vscodePatchedFetch = origVsPatched;
+      delete require.cache[httpClientModulePath];
+      if (origModule) require.cache[httpClientModulePath] = origModule;
+    }
+
+    const { ChatProvider } = require('../src/ui/chatProvider');
+    const { ProviderManager } = require('../src/providers/providerManager');
+    const { SecretManager } = require('../src/security/secretManager');
+    const { UsageTracker } = require('../src/usage/usageTracker');
+
+    const secretMap = new Map();
+    const sm = new SecretManager({
+      get: async (k) => secretMap.get(k),
+      store: async (k, v) => secretMap.set(k, v),
+      delete: async (k) => secretMap.delete(k)
+    });
+    const mem = new Map();
+    const memento = {
+      get: (k, d) => (mem.has(k) ? mem.get(k) : d),
+      update: async (k, v) => { mem.set(k, v); }
+    };
+    const pm = new ProviderManager({ globalState: memento }, sm);
+    const ut = new UsageTracker(memento);
+    const cp = new ChatProvider({
+      extensionUri: { fsPath: path.join(__dirname, '..') },
+      chatController: null,
+      secretManager: sm,
+      usageTracker: ut,
+      providerManager: pm
+    });
+    const posted = [];
+    cp._view = { webview: { postMessage: (m) => posted.push(m) } };
+
+    const prevFetch = global.fetch;
+    global.fetch = async () => {
+      const err = new Error('Simulated timeout');
+      err.name = 'AbortError';
+      throw err;
+    };
+    try {
+      await cp.handleMessage({
+        command: 'saveAndTestConnection',
+        provider: 'gemini',
+        apiKey: 'AIzaTestKey99999',
+        model: 'gemini-3.5-flash-lite',
+        priority: 2,
+        selectionMode: 'auto'
+      });
+    } finally {
+      global.fetch = prevFetch;
+    }
+
+    assert.strictEqual(await sm.getApiKey('gemini'), 'AIzaTestKey99999');
+    const cfg = await pm.getProviderConfiguration('gemini');
+    assert.strictEqual(cfg.model, 'gemini-3.5-flash-lite', 'saveAndTestConnection must persist selected model');
+    const conn = posted.find(m => m.type === 'connectionResult');
+    assert(conn, 'saveAndTestConnection must emit connectionResult');
+    assert.strictEqual(conn.success, false);
+    assert.strictEqual(conn.credentialsSaved, true);
+    assert(conn.message.includes('API key saved'), `Expected confirmation that key was saved, got: ${conn.message}`);
+    assert(conn.message.includes('timed out'), `Expected mocked timeout reason in message, got: ${conn.message}`);
+
+    const appJsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'app.js'), 'utf8');
+    assert(appJsSrc.includes('saveTestConnResetTimer'), 'app.js should protect Save & Test button with timeout fallback');
+    assert(appJsSrc.includes('model: selectedModel'), 'app.js should forward selectedModel in saveAndTestConnection');
   });
 
   Module.prototype.require = origRequire;
