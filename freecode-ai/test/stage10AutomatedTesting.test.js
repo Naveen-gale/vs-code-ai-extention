@@ -653,7 +653,7 @@ async function test(name, fn) {
         }
       });
 
-      await controller.setTerminalPermissionMode(TerminalPermissionMode.FULL_ACCESS);
+      await controller.setTerminalPermissionMode(TerminalPermissionMode.WORKSPACE_AUTO);
       const approvals = [];
       controller.onDidChange((evt) => {
         if (evt.type === 'approvalRequired' && evt.approval) {
@@ -664,7 +664,7 @@ async function test(name, fn) {
 
       const task = await controller.startTask('Fix the bug in src/sum.js', { workspaceRoot: ws });
       assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
-      assert(approvals.includes('file_edit'), 'Stage 03 file_edit approval must still be enforced under Full Access');
+      assert(approvals.includes('file_edit'), 'Stage 03 file_edit approval must still be enforced under Workspace Auto');
       assert(fs.readFileSync(path.join(ws, 'src/sum.js'), 'utf8').includes('a + b'));
       assert(task.executionSummary.verificationRecord, 'Stage 10 verificationRecord must be persisted on executionSummary');
       assert.strictEqual(task.executionSummary.verificationRecord.status, VerificationStatus.VERIFIED);

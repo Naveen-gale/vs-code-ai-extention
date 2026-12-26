@@ -272,7 +272,8 @@ async function test(name, fn) {
       const projectRoot = path.resolve(__dirname, '..');
       const html = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/index.html'), 'utf8');
       const appJs = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/app.js'), 'utf8');
-      assert.ok(html.includes('id="btn-attach-file"'));
+      assert.ok(!html.includes('id="btn-attach-file"'), 'Attach file button must be removed in favor of @ mention');
+      assert.ok(html.includes('id="at-mention-menu"'), '@ mention autocomplete menu must exist in composer');
       assert.ok(html.includes('id="btn-permission-mode"'));
       assert.ok(html.includes('id="permission-mode-menu"'));
       assert.ok(html.includes('data-mode="manual"'));
@@ -768,7 +769,7 @@ async function test(name, fn) {
     }
   });
 
-  await test('TEST 13: Create test2.py + run it in Full Access prompts only for file_edit, auto-runs python test2.py, and shows output in finalMessage', async () => {
+  await test('TEST 13: Create test2.py + run it in Full Access executes autonomously with 0 prompts, while Workspace Auto prompts for file_edit', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-s4-create-run-'));
     try {
       const stack = await createStack(dir, {
@@ -820,9 +821,10 @@ async function test(name, fn) {
         text: 'test2.py can you write file sum of numbers and run it'
       });
       const task = stack.agentController.getActiveTask();
-      assert.strictEqual(filePrompted, true, 'Stage 03 file creation must still require approval');
+      assert.strictEqual(filePrompted, false, 'Full Access must auto-create test2.py without prompting');
       assert.strictEqual(termPrompted, false, 'Full Access must NOT prompt for python test2.py');
       assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
+      assert.ok(fs.existsSync(path.join(dir, 'test2.py')));
       assert.ok(task.finalMessage.includes('Verification passed'), 'Final reply must report verified command success');
       assert.ok(!task.finalMessage.includes('SUM_OUT: 60'), 'Final reply must not dump raw terminal output');
     } finally {

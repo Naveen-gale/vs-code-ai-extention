@@ -90,14 +90,20 @@ function resolveTimeoutConfig(policy, options = {}) {
   return { maxTimeoutMs: 60000, idleTimeoutMs: 60000 };
 }
 
-function resolveExecutableAlias(exe) {
+function resolveExecutableAlias(exe, searchDirs = []) {
   const base = String(exe || '').trim();
   const lower = base.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
-  if (process.platform === 'win32' && ['npm', 'npx', 'pnpm', 'yarn', 'node'].includes(lower)) {
+  const winCmdShims = new Set(['npm', 'npx', 'pnpm', 'yarn', 'pytest', 'vite', 'jest', 'vitest', 'mocha', 'eslint', 'tsc', 'prettier', 'nodemon']);
+  if (process.platform === 'win32' && (winCmdShims.has(lower) || lower === 'node')) {
+    const ext = lower === 'node' ? '.exe' : '.cmd';
+    for (const dir of searchDirs) {
+      if (!dir) continue;
+      const localShim = path.join(dir, 'node_modules', '.bin', `${lower}${ext}`);
+      if (fs.existsSync(localShim)) return localShim;
+    }
     if (executableCache.has(lower)) {
       return executableCache.get(lower);
     }
-    const ext = lower === 'node' ? '.exe' : '.cmd';
     const env = buildEnhancedEnv();
     const pathDirs = (env.PATH || '').split(';').filter(Boolean);
     for (const dir of pathDirs) {
@@ -274,9 +280,57 @@ function executeCommand(command, options = {}) {
     return Promise.reject(err);
   }
 
-  const resolvedExecutable = resolveExecutableAlias(policy.parsed.executable);
-  const parsedArgs = Array.isArray(policy.parsed.args) ? policy.parsed.args.slice() : [];
+  const segments = Array.isArray(policy.parsed.segments) ? policy.parsed.segments : [policy.parsed];
+  if (segments.length > 1 && !options.spawnFn) {
+    return (async () => {
+      let allStdout = '';
+      let allStderr = '';
+      let totalDurationMs = 0;
+      let lastRes = null;
+      for (const seg of segments) {
+        if (options.signal && options.signal.aborted) {
+          return {
+            command: trimmed,
+            executable: seg.executable,
+            args: seg.args,
+            workingDirectory: seg.effectiveCwd,
+            exitCode: 130,
+            stdout: allStdout,
+            stderr: allStderr,
+            output: redactTerminalOutput([allStdout.trim(), allStderr.trim()].filter(Boolean).join('\n')),
+            timedOut: false,
+            cancelled: true,
+            commandNotFound: false,
+            runningInBackground: false,
+            durationMs: totalDurationMs
+          };
+        }
+        lastRes = await executeCommand(seg.rawCommand, {
+          ...options,
+          workingDirectory: seg.effectiveCwd
+        });
+        totalDurationMs += lastRes.durationMs || 0;
+        if (lastRes.stdout) allStdout += (allStdout ? '\n' : '') + lastRes.stdout;
+        if (lastRes.stderr) allStderr += (allStderr ? '\n' : '') + lastRes.stderr;
+        if (lastRes.cancelled || lastRes.timedOut || lastRes.exitCode !== 0 || lastRes.runningInBackground) {
+          break;
+        }
+      }
+      const combinedOut = redactTerminalOutput([allStdout.trim(), allStderr.trim()].filter(Boolean).join('\n'));
+      return {
+        ...(lastRes || {}),
+        command: trimmed,
+        stdout: redactTerminalOutput(allStdout),
+        stderr: redactTerminalOutput(allStderr),
+        output: combinedOut,
+        durationMs: totalDurationMs
+      };
+    })();
+  }
+
   const cwd = options.workspaceRoot ? policy.workingDirectory : (options.workingDirectory || process.cwd());
+  const resolvedExecutable = resolveExecutableAlias(policy.parsed.executable, [cwd, options.workspaceRoot]);
+  const parsedArgs = Array.isArray(policy.parsed.args) ? policy.parsed.args.slice() : [];
   if (!options.spawnFn && (!cwd || !fs.existsSync(cwd))) {
     const missingCwdMsg = `Working directory does not exist: ${cwd}`;
     return Promise.resolve({
@@ -359,10 +413,13 @@ function executeCommand(command, options = {}) {
         const exe = resolvedExecutable;
         const args = parsedArgs;
         const env = buildEnhancedEnv();
-        const needsWinCmdShell = process.platform === 'win32' && /^(?:npm|npx|pnpm|yarn|pytest)$/i.test(policy.parsed.baseExecutable);
-        if (needsWinCmdShell) {
+        const isWinBuiltinOrShim = process.platform === 'win32' && (
+          /^(?:npm|npx|pnpm|yarn|pytest|dir|echo|type|copy|move|ren|del|mkdir|rmdir|ver|where|vite|jest|vitest|mocha|eslint|tsc|pip|pip3)$/i.test(policy.parsed.baseExecutable) ||
+          /\.(?:cmd|bat)$/i.test(exe)
+        );
+        if (isWinBuiltinOrShim) {
           const quotedExe = exe.includes(' ') ? `"${exe}"` : exe;
-          const cmdBody = /^(?:npm|npx|pnpm|yarn)$/i.test(policy.parsed.baseExecutable) && exe !== policy.parsed.executable
+          const cmdBody = exe !== policy.parsed.executable
             ? `${quotedExe} ${args.map(a => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`.trim()
             : policy.parsed.effectiveCommand;
           child = runSpawn('cmd.exe', ['/d', '/s', '/c', `"${cmdBody}"`], {

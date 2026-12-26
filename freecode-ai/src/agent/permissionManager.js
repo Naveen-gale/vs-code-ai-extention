@@ -12,6 +12,7 @@ const {
   TerminalPermissionMode,
   evaluateCommandPolicy
 } = require('./tools/commandPolicy');
+const { isSensitivePath } = require('./tools/fileTools');
 
 const TERMINAL_PERMISSION_STORAGE_KEY = 'laven.terminalPermissionMode';
 
@@ -32,7 +33,7 @@ const DESTRUCTIVE_PATTERNS = [
 ];
 
 const SENSITIVE_PATTERNS = [
-  { rx: /\.(?:env|pem|key|crt|p12)\b/i, warning: 'References sensitive environment or key files' },
+  { rx: /(?:^|[\\/\s"'])(?:\.env(?:\.(?!example\b|sample\b|template\b)[a-z0-9_-]+)?|[^\s"']+\.(?:pem|key|crt|p12|pfx))(?=$|[\s"'])/i, warning: 'References sensitive environment or key files' },
   { rx: /\b(?:printenv|Get-ChildItem\s+Env:|cat\s+.*\.ssh|cat\s+.*\.env)\b/i, warning: 'Inspects environment variables or local secrets' },
   { rx: /\bsudo\b/i, warning: 'Requests elevated privileges (sudo)' }
 ];
@@ -54,6 +55,7 @@ class PermissionManager {
     this.terminalMode = Object.values(TerminalPermissionMode).includes(initialTerminalMode)
       ? initialTerminalMode
       : TerminalPermissionMode.MANUAL;
+    this.modeVersion = 0;
     this._taskGrants = new Map(); // taskId -> { files: Set, allowOnceCommands: Map<approvalId, cmd>, safeApprovedCommands: Set<string> }
   }
 
@@ -68,6 +70,7 @@ class PermissionManager {
       throw err;
     }
     this.terminalMode = mode;
+    this.modeVersion += 1;
     if (this._storage && typeof this._storage.update === 'function') {
       await this._storage.update(TERMINAL_PERMISSION_STORAGE_KEY, mode);
     }
@@ -126,12 +129,71 @@ class PermissionManager {
 
   /**
    * Check whether a proposed file modification batch requires explicit user approval.
-   * Always true before applying patches.
+   * Always true unless explicitly granted; use evaluateFileApproval() for mode-aware policy.
    */
   requiresFileApproval(taskId, patchId) {
     if (!taskId || !patchId) return true;
     const scope = this._getScope(taskId);
     return !scope.files.has(patchId);
+  }
+
+  /**
+   * Evaluate whether a prepared patchSet requires user confirmation under current permission mode.
+   * Manual and Workspace Auto always confirm file edits.
+   * Full Access auto-approves safe workspace create/modify patches, while STILL confirming deletes & sensitive files.
+   */
+  evaluateFileApproval(taskId, patchSet, options = {}) {
+    if (!taskId || !patchSet || !patchSet.patchId) {
+      return { required: true, autoAllowed: false, hasDelete: false, hasSensitive: false, reason: 'Invalid patch metadata.' };
+    }
+    const scope = this._getScope(taskId);
+    if (scope.rejectedFiles.has(patchSet.patchId)) {
+      return { required: true, autoAllowed: false, hasDelete: false, hasSensitive: false, reason: 'File modification was rejected by user.' };
+    }
+    if (scope.files.has(patchSet.patchId)) {
+      return { required: false, autoAllowed: false, hasDelete: false, hasSensitive: false, reason: 'Explicitly approved by user.' };
+    }
+
+    const files = Array.isArray(patchSet.files) ? patchSet.files : [];
+    const hasDelete = files.some(f => f && f.action === 'delete');
+    const hasSensitive = files.some(f => f && isSensitivePath(f.filePath));
+    if (hasDelete) {
+      return {
+        required: true,
+        autoAllowed: false,
+        hasDelete: true,
+        hasSensitive,
+        reason: 'Deleting workspace files requires explicit confirmation.'
+      };
+    }
+    if (hasSensitive) {
+      return {
+        required: true,
+        autoAllowed: false,
+        hasDelete: false,
+        hasSensitive: true,
+        reason: 'Sensitive files require explicit confirmation.'
+      };
+    }
+
+    const effectiveMode = options.permissionMode || this.terminalMode;
+    if (effectiveMode === TerminalPermissionMode.FULL_ACCESS) {
+      return {
+        required: false,
+        autoAllowed: true,
+        hasDelete: false,
+        hasSensitive: false,
+        reason: 'Permitted automatically under full_access mode.'
+      };
+    }
+
+    return {
+      required: true,
+      autoAllowed: false,
+      hasDelete: false,
+      hasSensitive: false,
+      reason: 'File modification requires explicit confirmation.'
+    };
   }
 
   /**
@@ -155,15 +217,26 @@ class PermissionManager {
   /**
    * Assert and consume approval before touching workspace files.
    */
-  assertFileApproval(taskId, patchId) {
+  assertFileApproval(taskId, patchId, options = {}) {
     const scope = this._getScope(taskId);
-    if (!patchId || scope.rejectedFiles.has(patchId) || !scope.files.has(patchId)) {
+    if (!patchId || scope.rejectedFiles.has(patchId)) {
       const err = new Error('File modification was not approved by user.');
       err.code = 'APPROVAL_REQUIRED';
       throw err;
     }
-    scope.files.delete(patchId);
-    return true;
+    if (scope.files.has(patchId)) {
+      scope.files.delete(patchId);
+      return true;
+    }
+    if (options.autoAllowed === true && options.patchSet) {
+      const evalRes = this.evaluateFileApproval(taskId, options.patchSet, options);
+      if (!evalRes.required && evalRes.autoAllowed) {
+        return true;
+      }
+    }
+    const err = new Error('File modification was not approved by user.');
+    err.code = 'APPROVAL_REQUIRED';
+    throw err;
   }
 
   /**

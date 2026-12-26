@@ -324,7 +324,7 @@ async function test(name, fn) {
         })
       });
 
-      await stack.chatProvider.handleMessage({ command: 'setTerminalPermissionMode', mode: TerminalPermissionMode.FULL_ACCESS });
+      await stack.chatProvider.handleMessage({ command: 'setTerminalPermissionMode', mode: TerminalPermissionMode.WORKSPACE_AUTO });
 
       let fileApprovalPrompted = false;
       let fileUnchangedAtPromptTime = false;
@@ -349,9 +349,9 @@ async function test(name, fn) {
 
       await stack.chatProvider.handleMessage({ command: 'sendMessage', text: 'Run broken.py and fix errors' });
       const task = stack.agentController.getActiveTask();
-      assert.strictEqual(terminalApprovalPrompted, false, 'Full Access must run broken.py without terminal prompt');
+      assert.strictEqual(terminalApprovalPrompted, false, 'Workspace Auto must run safe python broken.py without terminal prompt');
       assert.strictEqual(seenStderrInPrompt, true, 'Real ZeroDivisionError must be passed to Developer');
-      assert.strictEqual(fileApprovalPrompted, true, 'Full Access must NOT bypass Stage 03 file_edit approval');
+      assert.strictEqual(fileApprovalPrompted, true, 'Workspace Auto must STILL demand Stage 03 file_edit approval');
       assert.strictEqual(fileUnchangedAtPromptTime, true, 'File must remain untouched until approved');
       assert.strictEqual(task.status, AGENT_STATES.COMPLETED);
       assert.strictEqual(task.executionSummary.commandsExecuted.length, 2);

@@ -66,7 +66,7 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
     return [options.explicitCommand];
   }
 
-  const rawGoal = String(goal || '');
+  const rawGoal = String(goal || '').replace(/@((?:[\w.-]+[\\/])*[\w.-]+)/g, '$1');
   const lower = rawGoal.toLowerCase();
   const commands = [];
   const pushUnique = (cmd) => {
@@ -74,10 +74,20 @@ function planExecutionCommands(goal, investigation = {}, workspaceRoot = null, o
     if (c && !commands.includes(c)) commands.push(c);
   };
 
-  // 1. Explicit backticked or direct script execution: e.g., `python test.py`, `python "my dir/test.py"`, `node app.js`
-  const explicitShellMatch = rawGoal.match(/\b((?:npm|pnpm|yarn|npx)\s+(?:install|ci|test|start|run\s+[\w:-]+)|(?:python3?|py)\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py)|node\s+(?:"[^"]+\.(?:js|cjs|mjs)"|'[^']+\.(?:js|cjs|mjs)'|[\w./-]+\.(?:js|cjs|mjs))|pytest(?:\s+(?:"[^"]+"|'[^']+'|[\w./-]+))?|pip3?\s+install(?:\s+-r\s+(?:"[^"]+"|'[^']+'|[\w./-]+))?|git\s+(?:status|diff|log))\b/i);
+  // 1. Explicit backticked or direct shell command: e.g., `python test.py`, `node -v`, `npm install`, `git status`
+  const explicitShellMatch = rawGoal.match(/\b((?:npm|pnpm|yarn|npx)\s+(?:install|ci|i|test|start|run\s+[\w:-]+|-[vV]|--version)|(?:python3?|py)\s+(?:"[^"]+\.py"|'[^']+\.py'|[\w./-]+\.py|--version|-[vV])|node\s+(?:"[^"]+\.(?:js|cjs|mjs)"|'[^']+\.(?:js|cjs|mjs)'|[\w./-]+\.(?:js|cjs|mjs)|--version|-[vV])|pytest(?:\s+(?:"[^"]+"|'[^']+'|[\w./-]+))?|pip3?\s+(?:install(?:\s+-r\s+(?:"[^"]+"|'[^']+'|[\w./-]+)|\s+[A-Za-z0-9_.-]+)?|list)|git\s+(?:status|diff|log|branch|add\s+\S+|commit(?:\s+-[^\n]+)?|init|checkout\s+\S+|--version)|echo\s+[^\r\n;&|><]+)\b/i);
   if (explicitShellMatch) {
     pushUnique(explicitShellMatch[1]);
+  }
+  const simpleCmdMatch = rawGoal.match(/^\s*(?:please\s+)?(?:run|execute)\s+(?:the\s+)?(?:terminal\s+command\s+)?(dir|ls|pwd)\s*$/i);
+  if (simpleCmdMatch) {
+    pushUnique(simpleCmdMatch[1].toLowerCase());
+  }
+  const pkgInstallMatch = rawGoal.match(/^\s*(?:please\s+)?install\s+([a-z0-9@._/-]{2,50})\s*$/i);
+  if (pkgInstallMatch && !/^(?:dependencies|packages?|requirements|it|them|all)$/i.test(pkgInstallMatch[1])) {
+    const pkgMgrForInstall = workspaceRoot ? detectPackageManager(workspaceRoot) : null;
+    if (pkgMgrForInstall === 'pip') pushUnique(`pip install ${pkgInstallMatch[1]}`);
+    else pushUnique(`${pkgMgrForInstall || 'npm'} install ${pkgInstallMatch[1]}`);
   }
 
   // File referenced with "run <file.py|file.js>" (quoted or unquoted)

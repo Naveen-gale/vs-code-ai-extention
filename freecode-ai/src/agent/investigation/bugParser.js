@@ -147,6 +147,15 @@ function parseBugReport(userInput, options = {}) {
       mentionedFiles.push(clean);
     }
   }
+  const atFileRx = /@((?:[\w.-]+[\\/])*[\w.-]+)/g;
+  let am;
+  while ((am = atFileRx.exec(combined))) {
+    const clean = normalizeRelCandidate(am[1]);
+    if (clean && !seenFiles.has(clean)) {
+      seenFiles.add(clean);
+      mentionedFiles.push(clean);
+    }
+  }
   for (const fr of stackFrames) {
     if (fr.file && !seenFiles.has(fr.file)) {
       seenFiles.add(fr.file);

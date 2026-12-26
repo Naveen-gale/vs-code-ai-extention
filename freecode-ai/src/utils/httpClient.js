@@ -31,9 +31,22 @@ function isLoopbackUrl(rawUrl) {
   }
 }
 
+function hasProxyEnv() {
+  if (typeof process === 'undefined' || !process.env) return false;
+  return Boolean(
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy
+  );
+}
+
 /**
- * Select Node's unpatched fetch for loopback URLs inside VS Code Extension Host
- * so local services bypass Renderer resolveProxy IPC, while preserving mocked fetch in tests.
+ * Select Node's unpatched fetch inside VS Code Extension Host when no explicit
+ * proxy environment variable is configured, so loopback and remote provider calls
+ * bypass Renderer resolveProxy IPC stalls, while preserving mocked fetch in tests.
  */
 function getFetchForUrl(url) {
   if (
@@ -41,7 +54,7 @@ function getFetchForUrl(url) {
     typeof globalThis !== 'undefined' &&
     globalThis.fetch === INITIAL_VSCODE_FETCH &&
     typeof globalThis.__vscodeOriginalFetch === 'function' &&
-    isLoopbackUrl(url)
+    (isLoopbackUrl(url) || !hasProxyEnv())
   ) {
     return globalThis.__vscodeOriginalFetch;
   }
@@ -258,5 +271,6 @@ module.exports = {
   request,
   HttpError,
   getFetchForUrl,
-  isLoopbackUrl
+  isLoopbackUrl,
+  hasProxyEnv
 };

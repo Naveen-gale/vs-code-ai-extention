@@ -361,7 +361,7 @@ async function test(name, fn) {
         }
       }
     });
-    await controller.setTerminalPermissionMode(TerminalPermissionMode.FULL_ACCESS);
+    await controller.setTerminalPermissionMode(TerminalPermissionMode.WORKSPACE_AUTO);
     controller.onDidChange((evt) => {
       if (evt.type === 'approvalRequired' && evt.approval && evt.approval.kind === 'file_edit') {
         fileApprovalCount++;
@@ -373,7 +373,7 @@ async function test(name, fn) {
       explicitCommand: 'node run_once.js'
     });
     assert.strictEqual(res.status, AGENT_STATES.COMPLETED);
-    assert.strictEqual(fileApprovalCount, 1, 'Full Access must preserve Stage 03 approval');
+    assert.strictEqual(fileApprovalCount, 1, 'Workspace Auto must preserve Stage 03 approval');
     assert.strictEqual(fs.readFileSync(path.join(ws, 'count.txt'), 'utf8').trim(), '1', 'run_once.js must run exactly once even when Groq fails post-command');
     fs.rmSync(ws, { recursive: true, force: true });
   });
