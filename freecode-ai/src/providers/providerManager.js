@@ -31,6 +31,8 @@ class ProviderManager {
 
     // In-memory connection test results cache
     this._connectionStates = new Map();
+    this._diskConfigCache = null;
+    this._diskConfigMtime = null;
   }
 
   setSecretManager(sm) {
@@ -39,7 +41,7 @@ class ProviderManager {
 
   // ------------------- Internal Storage & Disk Persistence Helpers -------------------
 
-  _getStorageFilePath() {
+  _getStorageFilePath(createDir = false) {
     try {
       let storageDir = null;
       if (this._context && this._context.globalStorageUri && this._context.globalStorageUri.fsPath) {
@@ -52,7 +54,7 @@ class ProviderManager {
         return null;
       }
 
-      if (!fs.existsSync(storageDir)) {
+      if (createDir && !fs.existsSync(storageDir)) {
         fs.mkdirSync(storageDir, { recursive: true });
       }
 
@@ -64,10 +66,17 @@ class ProviderManager {
 
   _readDiskConfig() {
     try {
-      const filePath = this._getStorageFilePath();
+      const filePath = this._getStorageFilePath(false);
       if (filePath && fs.existsSync(filePath)) {
+        const stat = fs.statSync(filePath);
+        if (this._diskConfigCache && this._diskConfigMtime === stat.mtimeMs) {
+          return this._diskConfigCache;
+        }
         const raw = fs.readFileSync(filePath, 'utf8');
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        this._diskConfigCache = parsed;
+        this._diskConfigMtime = stat.mtimeMs;
+        return parsed;
       }
     } catch (e) {
       // safe fallback
@@ -77,7 +86,7 @@ class ProviderManager {
 
   _writeDiskConfig(config) {
     try {
-      const filePath = this._getStorageFilePath();
+      const filePath = this._getStorageFilePath(true);
       if (filePath) {
         const safe = {};
         for (const [k, v] of Object.entries(config || {})) {
@@ -90,6 +99,12 @@ class ProviderManager {
           }
         }
         fs.writeFileSync(filePath, JSON.stringify(safe, null, 2), 'utf8');
+        this._diskConfigCache = safe;
+        try {
+          this._diskConfigMtime = fs.statSync(filePath).mtimeMs;
+        } catch (_) {
+          this._diskConfigMtime = null;
+        }
       }
     } catch (e) {
       // safe fallback
@@ -285,7 +300,8 @@ class ProviderManager {
       endpoint: stored.endpoint || meta.defaultEndpoint || null,
       connectionState: this._connectionStates.get(providerId) || stored.connectionState || 'untested',
       priority: stored.priority !== undefined ? Number(stored.priority) : this._getDefaultPriority(providerId),
-      selectionMode: stored.selectionMode === 'manual' ? 'manual' : 'auto'
+      selectionMode: stored.selectionMode === 'manual' ? 'manual' : 'auto',
+      enabled: stored.enabled !== false
     };
   }
 
@@ -296,19 +312,31 @@ class ProviderManager {
    * @returns {Promise<void>}
    */
   async setProviderConfiguration(providerId, updates = {}) {
+    if (!providerId || typeof providerId !== 'string') return;
     const config = this._loadConfig();
     if (!config[providerId]) {
       config[providerId] = {};
     }
-    config[providerId].configured = true;
+    const hasSetupField =
+      updates.model !== undefined ||
+      updates.endpoint !== undefined ||
+      updates.configured === true ||
+      updates.connectionState === 'configured';
+    if (hasSetupField) {
+      config[providerId].configured = true;
+    }
+    if (updates.enabled !== undefined) {
+      config[providerId].enabled = Boolean(updates.enabled);
+    }
     if (updates.model !== undefined) {
       config[providerId].model = updates.model;
     }
     if (updates.endpoint !== undefined) {
-      config[providerId].endpoint = updates.endpoint;
+      config[providerId].endpoint = updates.endpoint || null;
     }
     if (updates.priority !== undefined) {
-      config[providerId].priority = Number(updates.priority);
+      const p = Number(updates.priority);
+      config[providerId].priority = Number.isFinite(p) && p >= 1 ? p : this._getDefaultPriority(providerId);
     }
     if (updates.connectionState !== undefined) {
       config[providerId].connectionState = updates.connectionState;
@@ -339,6 +367,7 @@ class ProviderManager {
    */
   async getNextFallbackProvider(failedProviderId, usageTracker = null) {
     const configured = await this.getConfiguredProviders();
+    const configs = await this.getProviderConfigurations(configured);
     const candidates = [];
 
     for (const id of configured) {
@@ -350,7 +379,8 @@ class ProviderManager {
         if (cd && cd.active) continue;
       }
 
-      const cfg = await this.getProviderConfiguration(id);
+      const cfg = configs.get(id) || {};
+      if (cfg.enabled === false) continue;
       const meta = PROVIDER_METADATA[id] || { id, name: id };
       candidates.push({
         id,
@@ -379,23 +409,41 @@ class ProviderManager {
   /**
    * Get detailed status for a provider (safe for UI display).
    * @param {string} providerId
+   * @param {object} [precomputed]
    * @returns {Promise<object>}
    */
-  async getProviderStatus(providerId) {
+  async getProviderStatus(providerId, precomputed = null) {
     const meta = PROVIDER_METADATA[providerId] || { id: providerId, name: providerId };
-    const isConfigured = await this.isProviderConfigured(providerId);
+    const loadedConfig = precomputed && precomputed.loadedConfig ? precomputed.loadedConfig : this._loadConfig();
+    let isConfigured = false;
     let maskedKey = 'Not configured';
 
     if (meta.requiresApiKey) {
-      if (isConfigured && this.secretManager) {
-        maskedKey = await this.secretManager.getMaskedKey(providerId);
+      if (this.secretManager && typeof this.secretManager.getApiKey === 'function') {
+        const key = await this.secretManager.getApiKey(providerId);
+        isConfigured = Boolean(key && String(key).trim().length > 0);
+        if (isConfigured) {
+          maskedKey = typeof this.secretManager.getMaskedKey === 'function'
+            ? (typeof this.secretManager._maskKey === 'function'
+              ? this.secretManager._maskKey(key)
+              : await this.secretManager.getMaskedKey(providerId))
+            : 'Configured';
+        }
+      } else {
+        isConfigured = await this.isProviderConfigured(providerId);
+        if (isConfigured && this.secretManager) {
+          maskedKey = await this.secretManager.getMaskedKey(providerId);
+        }
       }
     } else {
+      isConfigured = Boolean(loadedConfig[providerId] && (loadedConfig[providerId].configured || loadedConfig[providerId].endpoint || loadedConfig[providerId].model));
       maskedKey = isConfigured ? 'Local (No key required)' : 'Not configured';
     }
 
-    const config = await this.getProviderConfiguration(providerId);
-    const activeProvider = await this.getValidatedActiveProvider();
+    const config = this._formatProviderConfiguration(providerId, loadedConfig);
+    const activeProvider = precomputed && 'activeProvider' in precomputed
+      ? precomputed.activeProvider
+      : await this.getValidatedActiveProvider();
     const liveConnState = this._connectionStates.get(providerId);
 
     // Calculate overall connection status
@@ -439,11 +487,11 @@ class ProviderManager {
    */
   async getAllProviderStatuses() {
     const providers = Object.values(PROVIDERS);
-    const statuses = [];
-    for (const p of providers) {
-      statuses.push(await this.getProviderStatus(p));
-    }
-    return statuses;
+    const loadedConfig = this._loadConfig();
+    const activeProvider = await this.getValidatedActiveProvider();
+    return await Promise.all(
+      providers.map(p => this.getProviderStatus(p, { activeProvider, loadedConfig }))
+    );
   }
 
   /**

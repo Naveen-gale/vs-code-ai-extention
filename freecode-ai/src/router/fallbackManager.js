@@ -22,9 +22,18 @@ class FallbackManager {
    * @param {string} failedProviderId
    * @returns {Promise<{ id: string, name: string, model: string, priority: number } | null>}
    */
-  async getNextProvider(failedProviderId) {
+  async getNextProvider(failedProviderId, options = {}) {
     if (!this.providerManager) return null;
-    return await this.providerManager.getNextFallbackProvider(failedProviderId, this.usageTracker);
+    const excluded = new Set(Array.isArray(options.excludedProviders) ? options.excludedProviders : []);
+    if (failedProviderId) excluded.add(failedProviderId);
+
+    const direct = await this.providerManager.getNextFallbackProvider(failedProviderId, this.usageTracker);
+    if (direct && !excluded.has(direct.id)) {
+      return direct;
+    }
+
+    const chain = await this.getPriorityChain();
+    return chain.find(item => !excluded.has(item.id) && !item.isCoolingDown) || null;
   }
 
   /**

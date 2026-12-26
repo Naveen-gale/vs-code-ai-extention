@@ -72,7 +72,7 @@ class UsageDisplay {
     if (velocity && velocity.rpm > 0) {
       const load = velocity.loadPercent || 0;
       return {
-        statusText: `${load}% RPM`,
+        statusText: `${load}% limit`,
         isCoolingDown: false,
         loadPercent: load,
         detail: `${velocity.rpm}/${velocity.maxRpm} RPM • ${totalRequests} total reqs (${totalTokens} toks)`

@@ -18,26 +18,41 @@ class FreeCodeSidebarProvider {
   constructor(extensionUri, dependencies = {}) {
     this.extensionUri = extensionUri;
     this.chatController = dependencies.chatController;
+    this.agentController = dependencies.agentController || null;
     this.secretManager = dependencies.secretManager;
     this.usageTracker = dependencies.usageTracker;
     this.providerManager = dependencies.providerManager;
     this.quotaManager = dependencies.quotaManager;
+    this.statusBarManager = dependencies.statusBarManager || null;
     this._view = null;
     this.chatProvider = null;
+  }
+
+  setStatusBarManager(sbm) {
+    this.statusBarManager = sbm;
+    if (this.chatProvider) {
+      this.chatProvider.statusBarManager = sbm;
+    }
   }
 
   resolveWebviewView(webviewView) {
     this._view = webviewView;
 
-    // Instantiate ChatProvider bridge
-    this.chatProvider = new ChatProvider({
-      extensionUri: this.extensionUri,
-      chatController: this.chatController,
-      secretManager: this.secretManager,
-      usageTracker: this.usageTracker,
-      providerManager: this.providerManager,
-      quotaManager: this.quotaManager
-    });
+    // Reuse existing ChatProvider across hide/reveal cycles to avoid leaking duplicate listeners
+    if (!this.chatProvider) {
+      this.chatProvider = new ChatProvider({
+        extensionUri: this.extensionUri,
+        chatController: this.chatController,
+        agentController: this.agentController,
+        secretManager: this.secretManager,
+        usageTracker: this.usageTracker,
+        providerManager: this.providerManager,
+        quotaManager: this.quotaManager,
+        statusBarManager: this.statusBarManager
+      });
+    } else if (this.statusBarManager) {
+      this.chatProvider.statusBarManager = this.statusBarManager;
+    }
 
     this.chatProvider.attachWebview(webviewView);
   }
