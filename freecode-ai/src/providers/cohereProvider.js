@@ -39,7 +39,9 @@ class CohereProvider {
 
     const body = {
       model: modelName,
-      messages: formattedMessages
+      messages: formattedMessages,
+      max_tokens: config.maxTokens || 2048,
+      ...(config.temperature !== undefined ? { temperature: config.temperature } : {})
     };
 
     const data = await httpClient.request(url, {

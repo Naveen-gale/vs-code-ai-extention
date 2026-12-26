@@ -21,6 +21,7 @@ class ChatHistoryManager {
     /** @type {string|null} */
     this.activeSessionId = null;
     this._inMemoryStore = new Map();
+    this._pendingSave = null;
 
     this._loadFromStorage();
   }
@@ -53,21 +54,30 @@ class ChatHistoryManager {
    * @private
    */
   async _saveToStorage() {
-    try {
-      // Keep only up to MAX_SESSIONS
-      if (this.sessions.length > MAX_SESSIONS) {
-        this.sessions = this.sessions.slice(0, MAX_SESSIONS);
-      }
+    const run = (async () => {
+      try {
+        if (this.sessions.length > MAX_SESSIONS) {
+          this.sessions = this.sessions.slice(0, MAX_SESSIONS);
+        }
 
-      if (this.storage && typeof this.storage.update === 'function') {
-        await this.storage.update(STORAGE_KEY, this.sessions);
-        await this.storage.update(ACTIVE_SESSION_KEY, this.activeSessionId);
-      } else {
-        this._inMemoryStore.set(STORAGE_KEY, this.sessions);
-        this._inMemoryStore.set(ACTIVE_SESSION_KEY, this.activeSessionId);
+        if (this.storage && typeof this.storage.update === 'function') {
+          await this.storage.update(STORAGE_KEY, this.sessions);
+          await this.storage.update(ACTIVE_SESSION_KEY, this.activeSessionId);
+        } else {
+          this._inMemoryStore.set(STORAGE_KEY, this.sessions);
+          this._inMemoryStore.set(ACTIVE_SESSION_KEY, this.activeSessionId);
+        }
+      } catch (err) {
+        console.warn('Laven: Failed to persist chat history:', err);
       }
-    } catch (err) {
-      console.warn('Laven: Failed to persist chat history:', err);
+    })();
+    this._pendingSave = run;
+    return run;
+  }
+
+  async flush() {
+    if (this._pendingSave) {
+      await this._pendingSave;
     }
   }
 
@@ -80,7 +90,7 @@ class ChatHistoryManager {
     if (!text || typeof text !== 'string') return 'New Conversation';
     const clean = text
       .replace(/^[\s#*>-]+/, '')
-      .replace(/\r?\n.*/s, '') // only first line
+      .replace(/\r?\n.*/s, '')
       .trim();
     if (!clean) return 'New Conversation';
     return clean.length > 52 ? `${clean.slice(0, 52).trim()}...` : clean;
@@ -147,7 +157,6 @@ class ChatHistoryManager {
       messages: []
     };
 
-    // Add to beginning of sessions list synchronously
     this.sessions.unshift(newSession);
     this.activeSessionId = newSession.id;
     this._saveToStorage();
@@ -175,7 +184,6 @@ class ChatHistoryManager {
     if (provider) session.provider = provider;
     if (model) session.model = model;
 
-    // Auto-update title if it's still default and there's a user message
     if (!session.title || session.title === 'New Conversation') {
       const firstUser = session.messages.find(m => m.role === 'user');
       if (firstUser && firstUser.content) {
@@ -183,7 +191,6 @@ class ChatHistoryManager {
       }
     }
 
-    // Move updated session to top
     const idx = this.sessions.findIndex(s => s.id === session.id);
     if (idx > 0) {
       this.sessions.splice(idx, 1);

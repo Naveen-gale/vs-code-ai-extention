@@ -42,6 +42,7 @@ async function runTestAsync(testName, fn) {
         assert.ok(fs.existsSync(pkgPath), "package.json does not exist");
         const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
         assert.ok(pkg.name === "laven" || pkg.name === "freecode-ai");
+        assert.strictEqual(`${pkg.publisher}.${pkg.name}`, "naveen.laven", "Extension identity must preserve existing Laven credentials and installation");
         assert.strictEqual(pkg.main, "./src/extension.js");
         assert.ok(pkg.contributes, "package.json missing contributes");
         assert.ok(pkg.contributes.commands, "package.json missing commands");
@@ -66,6 +67,7 @@ async function runTestAsync(testName, fn) {
     // 4. Mock VS Code environment to test extension activation
     const registeredCommands = new Map();
     const registeredViews = new Map();
+    const registeredInlineProviders = [];
     const messagesShown = [];
     const executedCommands = [];
     let quickPickItems = null;
@@ -104,6 +106,12 @@ async function runTestAsync(testName, fn) {
                     return registeredCommands.get(commandId)(...args);
                 }
                 return Promise.resolve();
+            }
+        },
+        languages: {
+            registerInlineCompletionItemProvider: (selector, provider) => {
+                registeredInlineProviders.push({ selector, provider });
+                return { dispose: () => {} };
             }
         },
         Uri: {
@@ -155,6 +163,14 @@ async function runTestAsync(testName, fn) {
     runTest("activate(context) executes cleanly", () => {
         extension.activate(mockContext);
         assert.ok(mockContext.subscriptions.length >= 4, "Subscriptions were not added to context");
+    });
+
+    runTest("Inline completion provider is registered during activation", () => {
+        assert.strictEqual(registeredInlineProviders.length, 1, "Inline completion provider was not registered");
+    });
+
+    runTest("Extension activates after startup so inline completion works before opening the sidebar", () => {
+        assert.ok(pkg.activationEvents.includes("onStartupFinished"), "onStartupFinished activation event is missing");
     });
 
     // 7. Verify registered view provider

@@ -21,20 +21,24 @@ class CloudflareProvider {
     if (clean.endsWith('/chat/completions')) {
       return clean;
     }
-    if (clean.includes('/ai/v1')) {
+    if (/\/accounts\/[^/]+\/ai\/v1/i.test(clean)) {
       return `${clean}/chat/completions`;
     }
-    if (clean.includes('/accounts/')) {
-      return `${clean}/ai/v1/chat/completions`;
+    const acctMatch = clean.match(/\/accounts\/([^/]+)/i);
+    if (acctMatch && acctMatch[1]) {
+      return `https://api.cloudflare.com/client/v4/accounts/${acctMatch[1]}/ai/v1/chat/completions`;
     }
     // If user provided a 32-character hexadecimal account ID directly
     if (/^[a-f0-9]{32}$/i.test(clean)) {
       return `https://api.cloudflare.com/client/v4/accounts/${clean}/ai/v1/chat/completions`;
     }
+    if (clean === 'https://api.cloudflare.com/client/v4' || clean === 'https://api.cloudflare.com') {
+      throw new Error('Cloudflare Account ID is required. Enter your 32-character Account ID in the Endpoint field.');
+    }
     if (/^https?:\/\//i.test(clean)) {
       return `${clean}/chat/completions`;
     }
-    return 'https://api.cloudflare.com/client/v4/ai/v1/chat/completions';
+    throw new Error('Invalid Cloudflare Account ID or endpoint URL.');
   }
 
   /**
@@ -64,7 +68,8 @@ class CloudflareProvider {
     const body = {
       model: modelName,
       messages: formattedMessages,
-      max_tokens: config.maxTokens || 2048
+      max_tokens: config.maxTokens || 2048,
+      ...(config.temperature !== undefined ? { temperature: config.temperature } : {})
     };
 
     const data = await httpClient.request(url, {
