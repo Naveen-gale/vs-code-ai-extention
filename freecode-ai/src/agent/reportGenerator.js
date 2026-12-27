@@ -32,13 +32,12 @@ class ReportGenerator {
     const testResult = results.testResult || null;
     const plan = task.plan || null;
 
-    // Completion messages are deliberately a handoff, not an execution log.
-    // Detailed command output remains in the task timeline for inspection, but
-    // the unified Chat surface gets the useful result, affected files, and
-    // verified outcome only.
+    // 1. Completed — concise point-wise handoff (zero model names, zero raw logs)
     if (task.status === AGENT_STATES.COMPLETED) {
-      const summary = redactSecretsFromString(results.summary || (plan && plan.summary) || task.title || 'Task completed.');
-      lines.push(summary.replace(/[.\s]*$/, '.') || 'Task completed.');
+      const summary = redactSecretsFromString(results.summary || (plan && plan.summary) || task.title || 'Task completed.')
+        .replace(/\r?\n+/g, ' ')
+        .replace(/[.\s]*$/, '.');
+      lines.push(`- **Done:** ${summary || 'Task completed.'}`);
 
       const touched = [
         ...created.map(f => `Created \`${redactSecretsFromString(f)}\``),
@@ -46,7 +45,7 @@ class ReportGenerator {
         ...deleted.map(f => `Removed \`${redactSecretsFromString(f)}\``)
       ];
       if (touched.length > 0) {
-        lines.push('', `Files: ${touched.slice(0, 8).join(', ')}${touched.length > 8 ? `, and ${touched.length - 8} more` : ''}.`);
+        lines.push(`- **Files:** ${touched.slice(0, 8).join(', ')}${touched.length > 8 ? ` (+${touched.length - 8} more)` : ''}`);
       }
 
       if (testResult && testResult.executed) {
@@ -54,12 +53,13 @@ class ReportGenerator {
         const countSuffix = vr && vr.totals && (vr.totals.passed > 0 || vr.totals.failed > 0)
           ? ` — ${vr.totals.passed} passed, ${vr.totals.failed} failed${vr.totals.skipped ? `, ${vr.totals.skipped} skipped` : ''}`
           : '';
-        lines.push('', testResult.passed
-          ? `Verification passed (${redactSecretsFromString(testResult.command || 'configured checks')}${countSuffix}).`
-          : `Verification failed (${redactSecretsFromString(testResult.command || 'configured checks')}${countSuffix}).`);
+        lines.push(testResult.passed
+          ? `- **Verification:** Verification passed (${redactSecretsFromString(testResult.command || 'checks')}${countSuffix}).`
+          : `- **Verification:** Verification failed (${redactSecretsFromString(testResult.command || 'checks')}${countSuffix}).`);
       } else if (testResult && testResult.denied) {
-        lines.push('', 'Verification was not run because terminal permission was denied.');
+        lines.push('- **Verification:** Skipped (terminal permission denied).');
       }
+
       if (results.verificationRecord && results.verificationRecord.status) {
         const statusMap = {
           VERIFIED: 'verified',
@@ -68,182 +68,99 @@ class ReportGenerator {
           BLOCKED: 'blocked'
         };
         const label = statusMap[results.verificationRecord.status] || String(results.verificationRecord.status).toLowerCase();
-        lines.push('', `Original issue: ${label}.`);
+        lines.push(`- Original issue: ${label}.`);
       }
 
       const limitations = Array.isArray(results.limitations) ? results.limitations : [];
       if (limitations.length > 0) {
-        lines.push('', `Note: ${redactSecretsFromString(limitations[0])}`);
+        lines.push(`- **Note:** ${redactSecretsFromString(limitations[0])}`);
       }
       return lines.join('\n').trim();
     }
 
-    // 1. Honest top-level status / completion summary
+    // 2. Read-only investigation — single deduplicated bullet list
     if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED) {
-      lines.push('**Finding**');
-      lines.push(redactSecretsFromString(results.summary || 'The relevant workspace files were inspected.'));
+      lines.push(`- **Finding:** ${redactSecretsFromString(results.summary || 'Inspected relevant workspace files.')}`);
       if (results.bugInvestigation && results.bugInvestigation.reportMarkdown && !(results.summary || '').includes('## Stage 08 Bug Investigation & Root Cause Report')) {
-        lines.push(`\n${results.bugInvestigation.reportMarkdown}`);
+        lines.push('', results.bugInvestigation.reportMarkdown);
       }
       if (Array.isArray(results.inspectedFiles) && results.inspectedFiles.length > 0) {
-        lines.push(`\n**File**\n${results.inspectedFiles.slice(0, 5).map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
+        lines.push(`- **Files:** ${results.inspectedFiles.slice(0, 6).map(f => `\`${redactSecretsFromString(f)}\``).join(', ')}${results.inspectedFiles.length > 6 ? ` (+${results.inspectedFiles.length - 6} more)` : ''}`);
       }
       if (Array.isArray(results.searchHits) && results.searchHits.length > 0) {
-        lines.push('\n**Evidence**');
-        results.searchHits.slice(0, 3).forEach((hit) => {
-          lines.push(`- \`${redactSecretsFromString(hit.filePath)}:${hit.line}\`: ${redactSecretsFromString(hit.preview)}`);
-        });
+        lines.push(`- **Evidence:** ${results.searchHits.slice(0, 3).map(h => `\`${redactSecretsFromString(h.filePath)}:${h.line}\``).join(', ')}`);
       }
-      lines.push('\n**Status**\nNo files modified. implementation not performed.');
-    } else if (task.status === AGENT_STATES.CANCELLED) {
+      lines.push('- **Status:** No files modified. implementation not performed.');
+      return lines.join('\n').trim();
+    }
+
+    // 3. Cancelled / Blocked / Failed / Waiting
+    if (task.status === AGENT_STATES.CANCELLED) {
       if (results.rejectionNote) {
-        lines.push(`**Patch rejected**\n${results.rejectionNote}`);
+        lines.push(`- **Status:** Rejected — ${redactSecretsFromString(results.rejectionNote)}`);
       } else {
-        lines.push('**Cancelled**\nNo files were modified.');
+        lines.push('- **Status:** Cancelled. No files modified.');
       }
-    } else if (task.status === AGENT_STATES.BLOCKED) {
-      lines.push(`**Blocked**\n${redactSecretsFromString(task.error || 'Execution stopped safely by loop policy.')}`);
-    } else if (task.status === AGENT_STATES.FAILED) {
-      lines.push(`**Failed**\n${task.applicationStatus === 'PATCH_FAILED' ? 'The patch could not be applied safely.' : 'The requested task could not be completed.'}`);
+      return lines.join('\n').trim();
+    }
+
+    if (task.status === AGENT_STATES.BLOCKED) {
+      lines.push(`- **Blocked:** ${redactSecretsFromString(task.error || 'Execution stopped by loop safety limit.')}`);
+      const allTouched = [
+        ...created.map(f => `Created \`${redactSecretsFromString(f)}\``),
+        ...modified.map(f => `Modified \`${redactSecretsFromString(f)}\``),
+        ...deleted.map(f => `Deleted \`${redactSecretsFromString(f)}\``)
+      ];
+      if (allTouched.length > 0) {
+        lines.push(`- **Files:** ${allTouched.slice(0, 8).join(', ')}`);
+      }
+      if (executedCmds.length > 0) {
+        const last = executedCmds[executedCmds.length - 1];
+        lines.push(`- **Last command:** \`${redactSecretsFromString(last.command)}\` (exit ${last.exitCode})`);
+      }
+      return lines.join('\n').trim();
+    }
+
+    if (task.status === AGENT_STATES.FAILED) {
+      lines.push(`- **Failed:** ${task.applicationStatus === 'PATCH_FAILED' ? 'Could not apply patch safely.' : 'Task could not be completed.'}`);
       if (task.error) {
-        lines.push(`\n**Reason**\n${redactSecretsFromString(task.error)}`);
+        lines.push(`- **Reason:** ${redactSecretsFromString(task.error)}`);
       }
-      if (Array.isArray(results.proposedFiles) && results.proposedFiles.length) {
-        lines.push(`\n**File**\n${results.proposedFiles.map(f => `- \`${redactSecretsFromString(f)}\``).join('\n')}`);
+      if (Array.isArray(results.proposedFiles) && results.proposedFiles.length > 0) {
+        lines.push(`- **Files:** ${results.proposedFiles.slice(0, 8).map(f => `\`${redactSecretsFromString(f)}\``).join(', ')}`);
       }
       if (created.length > 0 || modified.length > 0 || deleted.length > 0) {
-        lines.push('\n**Status**\nEarlier approved files were applied before the later step failed.');
+        lines.push('- **Status:** Earlier approved files were applied before the later step failed.');
       } else {
-        lines.push('\n**Status**\nFile not changed unless verified otherwise.');
+        lines.push('- **Status:** File not changed unless verified otherwise.');
       }
-    } else if (task.status === AGENT_STATES.WAITING_FOR_APPROVAL || task.status === AGENT_STATES.PAUSED || (task.planningCompleted && !task.executionCompleted)) {
+      return lines.join('\n').trim();
+    }
+
+    if (task.status === AGENT_STATES.WAITING_FOR_APPROVAL || task.status === AGENT_STATES.PAUSED || (task.planningCompleted && !task.executionCompleted)) {
       if (task.pendingApproval && task.pendingApproval.kind === 'file_edit') {
-        lines.push(`**Proposed Fix**\n${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
-        lines.push('\n**Status**\nWaiting for your approval.');
+        lines.push(`- **Proposed:** ${redactSecretsFromString(results.summary || (plan && plan.summary) || task.title)}`);
+        lines.push('- **Status:** Waiting for approval.');
       } else {
-        lines.push('Plan prepared. Workspace investigation and implementation are not yet completed.');
-        lines.push('\n**PATCH_GENERATED**\nWaiting for your approval.');
+        lines.push('- **Status:** Plan prepared. Workspace investigation and implementation are not yet completed.');
+        if (plan && Array.isArray(plan.steps) && plan.steps.length > 0) {
+          plan.steps.slice(0, 6).forEach((step, idx) => {
+            lines.push(`${idx + 1}. **${redactSecretsFromString(step.title)}**${step.description ? ` — ${redactSecretsFromString(step.description)}` : ''}`);
+          });
+        }
       }
-    } else {
-      lines.push(redactSecretsFromString(results.summary || task.title || 'Update from Laven.'));
+      return lines.join('\n').trim();
     }
 
-    // 2. Important changes made (when edits or review findings exist)
-    if (
-      task.status !== AGENT_STATES.COMPLETED &&
-      task.status !== AGENT_STATES.CANCELLED &&
-      task.status !== AGENT_STATES.FAILED &&
-      task.status !== AGENT_STATES.WAITING_FOR_APPROVAL &&
-      Array.isArray(results.changesSummary) &&
-      results.changesSummary.length > 0
-    ) {
-      lines.push('\n**Changes & Findings**');
-      for (const item of results.changesSummary) {
-        lines.push(`- ${redactSecretsFromString(item)}`);
-      }
-
-    } else if (
-      task.status !== AGENT_STATES.INVESTIGATION_COMPLETED &&
-      task.status !== AGENT_STATES.FAILED &&
-      task.status !== AGENT_STATES.CANCELLED &&
-      task.status !== AGENT_STATES.BLOCKED &&
-      task.planningCompleted &&
-      !task.executionCompleted &&
-      plan &&
-      Array.isArray(plan.steps) &&
-      plan.steps.length > 0
-    ) {
-      lines.push('\n**Planned Steps**');
-      plan.steps.forEach((step, idx) => {
-        lines.push(`${idx + 1}. **${redactSecretsFromString(step.title)}** — ${redactSecretsFromString(step.description || '')}`);
-      });
-    }
-
-    if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED && Array.isArray(results.inspectedFiles)) {
-      lines.push('\n**Files inspected**');
-      if (results.inspectedFiles.length > 0) {
-        results.inspectedFiles.forEach((file) => lines.push(`- \`${redactSecretsFromString(file)}\``));
-      } else {
-        lines.push('- No eligible files were inspected.');
-      }
-    }
-
-    if (task.status === AGENT_STATES.INVESTIGATION_COMPLETED && Array.isArray(results.searchHits) && results.searchHits.length > 0) {
-      lines.push('\n**Relevant evidence**');
-      results.searchHits.slice(0, 12).forEach((hit) => {
-        lines.push(`- \`${redactSecretsFromString(hit.filePath)}:${hit.line}\`: ${redactSecretsFromString(hit.preview)}`);
-      });
-    }
-
-    // 3. Files created or modified (only real file operations)
-    const allTouched = [
-      ...created.map(f => `Created \`${f}\``),
-      ...modified.map(f => `Modified \`${f}\``),
-      ...deleted.map(f => `Deleted \`${f}\``)
+    lines.push(`- ${redactSecretsFromString(results.summary || task.title || 'Done.')}`);
+    const touched = [
+      ...created.map(f => `Created \`${redactSecretsFromString(f)}\``),
+      ...modified.map(f => `Updated \`${redactSecretsFromString(f)}\``),
+      ...deleted.map(f => `Removed \`${redactSecretsFromString(f)}\``)
     ];
-    if (allTouched.length > 0) {
-      lines.push('\n**Files Changed**');
-      for (const f of allTouched) {
-        lines.push(`- ${f}`);
-      }
-    } else if (results.rejectionNote && results.proposedFiles && results.proposedFiles.length > 0) {
-      lines.push('\n**Files Changed**');
-      lines.push('- None (proposed changes were rejected; no workspace files were modified).');
+    if (touched.length > 0) {
+      lines.push(`- **Files:** ${touched.slice(0, 8).join(', ')}`);
     }
-
-    // 4. Commands actually executed & honest test status
-    if (executedCmds.length > 0) {
-      lines.push('\n**Commands Executed**');
-      for (const cmd of executedCmds) {
-        const bg = cmd.runningInBackground ? ' [running]' : '';
-        lines.push(`- \`${redactSecretsFromString(cmd.command)}\` (exit code ${cmd.exitCode}${bg})`);
-      }
-    }
-
-    if (Array.isArray(results.providerFailovers) && results.providerFailovers.length > 0) {
-      lines.push('\n**Provider Failover**');
-      for (const fo of results.providerFailovers) {
-        lines.push(`- Switched ${fo.fromProviderName ? `from ${fo.fromProviderName} ` : ''}to ${fo.toProviderName || fo.toProvider} (${fo.reason})`);
-      }
-    }
-
-    if (testResult) {
-      lines.push('\n**Verification & Tests**');
-      if (testResult.executed) {
-        lines.push(`- Status: **${testResult.passed ? 'Passed' : 'Failed'}** (\`${redactSecretsFromString(testResult.command)}\`, exit code ${testResult.exitCode})`);
-        if (testResult.summaryText) {
-          lines.push(`- Details: ${redactSecretsFromString(testResult.summaryText)}`);
-        }
-        if (testResult.output && testResult.output.trim()) {
-          const tail = redactSecretsFromString(testResult.output).slice(-800).trim();
-          if (tail) {
-            lines.push(`\n\`\`\`text\n${tail}\n\`\`\``);
-          }
-        }
-      } else if (testResult.denied) {
-        lines.push(`- Not executed: permission to run \`${redactSecretsFromString(testResult.command)}\` was denied.`);
-      } else {
-        lines.push(`- ${redactSecretsFromString(testResult.summaryText || 'Tests were not executed.')}`);
-      }
-    }
-
-    // 5. Remaining errors or limitations
-    const limitations = Array.isArray(results.limitations) ? [...results.limitations] : [];
-    if (limitations.length > 0) {
-      lines.push('\n**Limitations & Remaining Items**');
-      for (const lim of limitations) {
-        lines.push(`- ${redactSecretsFromString(lim)}`);
-      }
-    }
-
-    // 6. Report files link info if generated
-    if (Array.isArray(results.reportFiles) && results.reportFiles.length > 0) {
-      lines.push('\n**Generated Reports**');
-      for (const rf of results.reportFiles) {
-        lines.push(`- \`${rf}\``);
-      }
-    }
-
     return lines.join('\n').trim();
   }
 
