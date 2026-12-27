@@ -1,6 +1,6 @@
 {
   "name": "laven",
-  "displayName": "FreeCode AI",
+  "displayName": "Laven",
   "description": "A free-first AI coding assistant for Visual Studio Code.",
   "version": "0.1.3",
   "publisher": "naveen",
@@ -35,7 +35,7 @@
       "activitybar": [
         {
           "id": "freecodeAI",
-          "title": "FreeCode AI",
+          "title": "Laven",
           "icon": "media/icon.svg"
         }
       ]
@@ -45,46 +45,46 @@
         {
           "type": "webview",
           "id": "freecodeAI.sidebar",
-          "name": "FreeCode AI Assistant"
+          "name": "Laven"
         }
       ]
     },
     "commands": [
       {
         "command": "freecodeAI.openSidebar",
-        "title": "FreeCode AI: Open Sidebar"
+        "title": "Laven: Open Sidebar"
       },
       {
         "command": "freecodeAI.selectProvider",
-        "title": "FreeCode AI: Select AI Provider"
+        "title": "Laven: Select AI Provider"
       },
       {
         "command": "freecodeAI.showStatus",
-        "title": "FreeCode AI: Show Extension Status"
+        "title": "Laven: Show Extension Status"
       },
       {
         "command": "freecodeAI.setApiKey",
-        "title": "FreeCode AI: Set Provider API Key"
+        "title": "Laven: Set Provider API Key"
       },
       {
         "command": "freecodeAI.deleteProvider",
-        "title": "FreeCode AI: Delete Provider Configuration"
+        "title": "Laven: Delete Provider Configuration"
       },
       {
         "command": "freecodeAI.newChat",
-        "title": "FreeCode AI: Start New Chat"
+        "title": "Laven: Start New Chat"
       },
       {
         "command": "freecodeAI.openDashboard",
-        "title": "FreeCode AI: Open Usage Dashboard"
+        "title": "Laven: Open Usage Dashboard"
       },
       {
         "command": "freecodeAI.simulateFailover",
-        "title": "FreeCode AI: Test Rate Limit / Failover Switch"
+        "title": "Laven: Test Rate Limit / Failover Switch"
       },
       {
         "command": "freecodeAI.resetRateLimits",
-        "title": "FreeCode AI: Reset Rate Limit Cooldowns"
+        "title": "Laven: Reset Rate Limit Cooldowns"
       },
       {
         "command": "freecodeAI.openProviderPopup",

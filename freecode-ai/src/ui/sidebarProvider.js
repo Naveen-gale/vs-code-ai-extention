@@ -1,6 +1,6 @@
 /**
- * FreeCode AI Sidebar View Provider.
- * Embeds the full-featured Chat and Provider management interface into the VS Code Activity Bar.
+ * Laven Sidebar View Provider.
+ * Embeds the Chat and Provider management interface into the VS Code Activity Bar.
  */
 
 const vscode = require('vscode');

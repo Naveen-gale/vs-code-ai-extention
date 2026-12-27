@@ -55,7 +55,7 @@ class OpenRouterProvider {
       headers: {
         Authorization: `Bearer ${cleanKey}`,
         'HTTP-Referer': 'https://github.com/freecode-ai/freecode-ai',
-        'X-Title': 'FreeCode AI VSCode Extension'
+        'X-Title': 'Laven VSCode Extension'
       },
       body: JSON.stringify(body),
       signal: config.signal,

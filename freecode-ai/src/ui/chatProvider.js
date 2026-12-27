@@ -39,6 +39,26 @@ class ChatProvider {
     this._agentSub = null;
     this._pendingClarificationGoal = null;
     this._chatAbortController = null;
+    this._diffDocs = new Map();
+    this._diffProviderDisposable = null;
+    this._registerDiffContentProvider();
+  }
+
+  _registerDiffContentProvider() {
+    if (this._diffProviderDisposable) return;
+    if (!vscode || !vscode.workspace || typeof vscode.workspace.registerTextDocumentContentProvider !== 'function') {
+      return;
+    }
+    try {
+      this._diffProviderDisposable = vscode.workspace.registerTextDocumentContentProvider('laven-diff', {
+        provideTextDocumentContent: (uri) => {
+          const key = uri && (uri.path || uri.toString());
+          return this._diffDocs.get(key) ?? '';
+        }
+      });
+    } catch (_) {
+      this._diffProviderDisposable = null;
+    }
   }
 
   _updateStatusBar() {
@@ -138,7 +158,7 @@ class ChatProvider {
       try {
         await this.handleMessage(message);
       } catch (err) {
-        console.error('FreeCode AI: Unhandled webview message error:', err);
+        console.error('Laven: Unhandled webview message error:', err);
         this.postMessage({
           type: 'status',
           status: 'error',
@@ -173,7 +193,7 @@ class ChatProvider {
         try {
           await this.sendInitialState();
         } catch (err) {
-          console.error('FreeCode AI: sendInitialState failed:', err);
+          console.error('Laven: sendInitialState failed:', err);
         }
         try {
           await this.sendChatHistory();
@@ -298,6 +318,48 @@ class ChatProvider {
           }
         }
         break;
+
+      case 'openFileDiff': {
+        const relPath = String(message.filePath || '').replace(/\\/g, '/');
+        if (!relPath) break;
+        const wsRoot = this._getWorkspaceRoot();
+        const diffData = this.agentController && typeof this.agentController.getFileDiff === 'function'
+          ? this.agentController.getFileDiff(message.taskId || null, relPath, message.approvalId || null)
+          : null;
+        if (diffData && vscode.commands && typeof vscode.commands.executeCommand === 'function' && vscode.Uri && typeof vscode.Uri.parse === 'function' && this._diffProviderDisposable) {
+          try {
+            const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const safeName = path.basename(relPath).replace(/[^a-zA-Z0-9._-]/g, '_');
+            const leftKey = `/before/${stamp}/${safeName}`;
+            const rightKey = `/after/${stamp}/${safeName}`;
+            this._diffDocs.set(leftKey, diffData.oldContent || '');
+            this._diffDocs.set(rightKey, diffData.newContent || '');
+            if (this._diffDocs.size > 60) {
+              const keys = Array.from(this._diffDocs.keys()).slice(0, this._diffDocs.size - 60);
+              keys.forEach(k => this._diffDocs.delete(k));
+            }
+            const leftUri = vscode.Uri.parse(`laven-diff:${leftKey}`);
+            const rightUri = vscode.Uri.parse(`laven-diff:${rightKey}`);
+            const label = message.approvalId
+              ? `${path.basename(relPath)} (Proposed)`
+              : `${path.basename(relPath)} (Changes)`;
+            await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, label);
+            break;
+          } catch (_) {}
+        }
+        // Fallback: open the actual workspace file safely if diff preview unavailable
+        if (wsRoot && vscode.workspace && vscode.window && vscode.window.showTextDocument) {
+          try {
+            const root = path.resolve(wsRoot);
+            const target = path.resolve(wsRoot, relPath);
+            if ((target === root || target.startsWith(root + path.sep)) && fs.existsSync(target)) {
+              const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+              await vscode.window.showTextDocument(doc);
+            }
+          } catch (_) {}
+        }
+        break;
+      }
 
       case 'openReportFile': {
         const wsRoot = this._getWorkspaceRoot();
@@ -1144,6 +1206,16 @@ class ChatProvider {
         type: 'messageAdded',
         message: savedMsg
       });
+      if (this.agentController && typeof this.agentController.getAppliedFilesSummary === 'function') {
+        const appliedFiles = this.agentController.getAppliedFilesSummary(task.id);
+        if (appliedFiles.length > 0) {
+          this.postMessage({
+            type: 'agentFilesChanged',
+            taskId: task.id,
+            files: appliedFiles
+          });
+        }
+      }
       await this.sendChatHistory();
       this.postMessage({ type: 'status', status: 'ready' });
     } catch (err) {

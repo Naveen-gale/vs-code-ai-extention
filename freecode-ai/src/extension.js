@@ -15,11 +15,11 @@ const { fileTools } = require("./agent/tools/fileTools");
 
 
 /**
- * Activates the FreeCode AI extension.
+ * Activates the Laven extension.
  * @param {vscode.ExtensionContext} context
  */
 function activate(context) {
-    console.log("FreeCode AI: Activation starting...");
+    console.log("Laven: Activation starting...");
 
     try {
         // Initialize core services
@@ -154,7 +154,7 @@ function activate(context) {
                 { webviewOptions: { retainContextWhenHidden: true } }
             )
         );
-        console.log("FreeCode AI: Sidebar view provider registered (freecodeAI.sidebar).");
+        console.log("Laven: Sidebar view provider registered (freecodeAI.sidebar).");
 
         // Command: Open Sidebar
         context.subscriptions.push(
@@ -164,7 +164,7 @@ function activate(context) {
                     try {
                         await vscode.commands.executeCommand("workbench.view.extension.freecodeAI");
                     } catch (err) {
-                        console.warn("FreeCode AI: Focusing view directly:", err);
+                        console.warn("Laven: Focusing view directly:", err);
                         await vscode.commands.executeCommand("freecodeAI.sidebar.focus");
                     }
                 }
@@ -216,7 +216,7 @@ function activate(context) {
                         vscode.window.showInformationMessage(
                             `Selected provider: ${selected}`
                         );
-                        console.log(`FreeCode AI: Selected provider -> ${selected} (${providerKey})`);
+                        console.log(`Laven: Selected provider -> ${selected} (${providerKey})`);
 
                         // Notify sidebar provider to update UI if active
                         sidebarProvider.postMessage({
@@ -347,7 +347,7 @@ function activate(context) {
                 () => {
                     chatController.newChat();
                     sidebarProvider.postMessage({ type: 'chatCleared' });
-                    vscode.window.showInformationMessage("FreeCode AI: Started a new conversation.");
+                    vscode.window.showInformationMessage("Laven: Started a new conversation.");
                 }
             )
         );
@@ -395,7 +395,7 @@ function activate(context) {
                     }
                     getSharedHealthMonitor(providerManager).clearAll();
                     await statusBarManager.update();
-                    vscode.window.showInformationMessage("FreeCode AI: All rate limit cooldowns have been reset.");
+                    vscode.window.showInformationMessage("Laven: All rate limit cooldowns have been reset.");
                     if (sidebarProvider && sidebarProvider.chatProvider) {
                         await sidebarProvider.chatProvider.sendProvidersList();
                         await sidebarProvider.chatProvider.sendStateUpdate();
@@ -483,27 +483,27 @@ function activate(context) {
                 "freecodeAI.showStatus",
                 () => {
                     vscode.window.showInformationMessage(
-                        "FreeCode AI is running successfully!"
+                        "Laven is running successfully!"
                     );
-                    console.log("FreeCode AI: Status reported - running successfully.");
+                    console.log("Laven: Status reported - running successfully.");
                 }
             )
         );
 
         vscode.window.showInformationMessage(
-            "FreeCode AI activated successfully!"
+            "Laven activated successfully!"
         );
-        console.log("FreeCode AI: Activation completed successfully.");
+        console.log("Laven: Activation completed successfully.");
     } catch (error) {
-        console.error("FreeCode AI: Error during activation:", error);
+        console.error("Laven: Error during activation:", error);
         vscode.window.showErrorMessage(
-            `FreeCode AI activation failed: ${error.message}`
+            `Laven activation failed: ${error.message}`
         );
     }
 }
 
 function deactivate() {
-    console.log("FreeCode AI: Extension deactivated.");
+    console.log("Laven: Extension deactivated.");
 }
 
 module.exports = {
