@@ -22,7 +22,7 @@ function isSimpleChatMessage(text) {
 
 const SIMPLE_CHAT_SYSTEM_PROMPT = 'You are Laven. Reply to the greeting in one short, friendly sentence.';
 const SIMPLE_CHAT_MAX_TOKENS = 64;
-const SIMPLE_CHAT_TIMEOUT_MS = 6000;
+const SIMPLE_CHAT_TIMEOUT_MS = 10000;
 
 class ChatController {
   /**
@@ -370,6 +370,13 @@ class ChatController {
     const preparedMessages = simpleChat
       ? [{ role: 'user', content: trimmed }]
       : PromptBuilder.prepareMessages(rawHistory);
+    if (options.mentionedFilesContext && !simpleChat && preparedMessages.length > 0) {
+      const lastIdx = preparedMessages.length - 1;
+      preparedMessages[lastIdx] = {
+        ...preparedMessages[lastIdx],
+        content: `${preparedMessages[lastIdx].content}\n\n${options.mentionedFilesContext}`
+      };
+    }
     const tokensSaved = preparedMessages.tokensSaved || 0;
     const systemPrompt = simpleChat ? SIMPLE_CHAT_SYSTEM_PROMPT : PromptBuilder.getSystemPrompt();
 
@@ -597,6 +604,13 @@ class ChatController {
     const preparedMessages = simpleChat
       ? [{ role: 'user', content: trimmed }]
       : PromptBuilder.prepareMessages(rawHistory);
+    if (options.mentionedFilesContext && !simpleChat && preparedMessages.length > 0) {
+      const lastIdx = preparedMessages.length - 1;
+      preparedMessages[lastIdx] = {
+        ...preparedMessages[lastIdx],
+        content: `${preparedMessages[lastIdx].content}\n\n${options.mentionedFilesContext}`
+      };
+    }
     const systemPrompt = simpleChat ? SIMPLE_CHAT_SYSTEM_PROMPT : PromptBuilder.getSystemPrompt();
 
     if (this.usageTracker) {

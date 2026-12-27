@@ -1233,7 +1233,8 @@ class AgentController {
     const prevFiles = options.previousInvestigation && Array.isArray(options.previousInvestigation.inspectedFiles)
       ? options.previousInvestigation.inspectedFiles
       : [];
-    const fileMatches = goal.match(/\b[\w./-]+\.(?:py|js|jsx|ts|tsx|json|html|css|md)\b/gi) || [];
+    const normalizedGoalForFiles = goal.replace(/@((?:[\w.-]+[\\/])*[\w.-]+\.(?:py|js|jsx|mjs|cjs|ts|tsx|json|html|css|scss|md|txt|yaml|yml))/gi, '$1');
+    const fileMatches = normalizedGoalForFiles.match(/\b[\w./-]+\.(?:py|js|jsx|mjs|cjs|ts|tsx|json|html|css|scss|md|txt|yaml|yml)\b/gi) || [];
     const targetFiles = [...new Set([...fileMatches, ...prevFiles])].slice(0, 6);
     const isReadOnly = Boolean(options.investigationOnly || task.investigationOnly);
     const wantsModification = !isReadOnly && (
@@ -1289,6 +1290,7 @@ class AgentController {
     const investigationOnly = options.investigationOnly === true || task.investigationOnly === true;
     const contextManager = workspaceRoot ? this.getWorkspaceContextManager(workspaceRoot) : null;
     const recoveryEngine = new RecoveryEngine(options.budget || {});
+    const initialModeVersion = this.permissionManager ? (this.permissionManager.modeVersion || 0) : 0;
     const needsPlannerLlm = (!task.planningCompleted || !task.plan)
       ? this._shouldUsePlannerLlm(task, options)
       : true;
@@ -1581,7 +1583,10 @@ class AgentController {
     const runApprovalGatedCommand = async (cmd) => {
       if (!cmd) return null;
       const approvalId = `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const permissionMode = options.terminalPermissionMode || this.getTerminalPermissionMode();
+      const modeChangedSinceStart = this.permissionManager && (this.permissionManager.modeVersion || 0) > initialModeVersion;
+      const permissionMode = modeChangedSinceStart
+        ? this.getTerminalPermissionMode()
+        : (options.terminalPermissionMode || this.getTerminalPermissionMode());
       const check = this.permissionManager.requiresCommandApproval(task.id, cmd, approvalId, {
         workspaceRoot,
         permissionMode
@@ -1846,55 +1851,81 @@ class AgentController {
 
       latestPatchSet = patchSet;
       task.proposedPatchId = patchSet.patchId;
-      task.approvalStatus = 'WAITING';
       task.applicationStatus = 'NOT_APPLIED';
       task.executionSummary.proposedFiles = patchSet.files.map(f => f.filePath);
       task.executionSummary.combinedDiff = patchSet.combinedDiff;
       task.executionSummary.validationChecks = patchSet.validationChecks || [];
 
-      const approvalId = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const { decision } = await this._requestApproval(task, {
-        approvalId,
-        taskId: task.id,
-        kind: 'file_edit',
-        title: `Laven wants to modify ${patchSet.fileCount} file${patchSet.fileCount === 1 ? '' : 's'}.`,
-        summary: task.executionSummary.summary || (task.plan && task.plan.summary) || task.title,
-        fileCount: patchSet.fileCount,
-        files: patchSet.files.map(f => ({
-          filePath: f.filePath,
-          action: f.action,
-          linesAdded: f.linesAdded,
-          linesRemoved: f.linesRemoved,
-          reason: f.reason
-        })),
-        diffPreview: patchSet.combinedDiff,
-        validationChecks: patchSet.validationChecks || [],
-        patchId: patchSet.patchId,
-        patchFingerprint: patchSet.patchFingerprint,
-        filePaths: patchSet.files.map(f => f.filePath),
-        sourceHashes: Object.fromEntries(patchSet.files.map(f => [f.filePath, f.oldContentHash]))
-      });
+      const modeChangedSinceStart = this.permissionManager && (this.permissionManager.modeVersion || 0) > initialModeVersion;
+      const effectivePermissionMode = modeChangedSinceStart
+        ? this.getTerminalPermissionMode()
+        : (options.terminalPermissionMode || this.getTerminalPermissionMode());
+      const fileCheck = options.requireFileApproval === true
+        ? { required: true, autoAllowed: false, hasDelete: false }
+        : this.permissionManager.evaluateFileApproval(task.id, patchSet, {
+            permissionMode: effectivePermissionMode
+          });
 
-      if (decision === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
-        return { interrupted: true, cancelled: true };
-      }
-      if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
-        return { interrupted: true, paused: true };
-      }
+      if (fileCheck.required) {
+        task.approvalStatus = 'WAITING';
+        const approvalId = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const { decision } = await this._requestApproval(task, {
+          approvalId,
+          taskId: task.id,
+          kind: 'file_edit',
+          title: fileCheck.hasDelete
+            ? `Laven wants to delete/modify ${patchSet.fileCount} file${patchSet.fileCount === 1 ? '' : 's'}.`
+            : `Laven wants to modify ${patchSet.fileCount} file${patchSet.fileCount === 1 ? '' : 's'}.`,
+          summary: task.executionSummary.summary || (task.plan && task.plan.summary) || task.title,
+          fileCount: patchSet.fileCount,
+          files: patchSet.files.map(f => ({
+            filePath: f.filePath,
+            action: f.action,
+            linesAdded: f.linesAdded,
+            linesRemoved: f.linesRemoved,
+            reason: f.reason
+          })),
+          diffPreview: patchSet.combinedDiff,
+          validationChecks: patchSet.validationChecks || [],
+          patchId: patchSet.patchId,
+          patchFingerprint: patchSet.patchFingerprint,
+          filePaths: patchSet.files.map(f => f.filePath),
+          sourceHashes: Object.fromEntries(patchSet.files.map(f => [f.filePath, f.oldContentHash]))
+        });
 
-      if (decision !== 'approve') {
-        // User rejected file modification -> NEVER touch disk
-        editsRejected = true;
-        task.applicationStatus = 'NOT_APPLIED';
-        task.approvalStatus = 'REJECTED';
-        task.executionSummary.rejectionNote = 'No files were modified because the proposed changes were rejected.';
-        return { interrupted: false, applied: false, rejected: true };
+        if (decision === 'cancel' || task.status === AGENT_STATES.CANCELLED) {
+          return { interrupted: true, cancelled: true };
+        }
+        if (this._abortReason === 'pause' || task.status === AGENT_STATES.PAUSED) {
+          return { interrupted: true, paused: true };
+        }
+
+        if (decision !== 'approve') {
+          // User rejected file modification -> NEVER touch disk
+          editsRejected = true;
+          task.applicationStatus = 'NOT_APPLIED';
+          task.approvalStatus = 'REJECTED';
+          task.executionSummary.rejectionNote = 'No files were modified because the proposed changes were rejected.';
+          return { interrupted: false, applied: false, rejected: true };
+        }
+      } else {
+        task.approvalStatus = 'APPROVED';
+        this._appendEvent(task, {
+          stage: AGENT_STATES.APPLYING_CHANGES,
+          role: AGENT_ROLES.DEVELOPER,
+          eventType: 'auto_approved_patch',
+          message: `Auto-approved ${patchSet.fileCount} safe workspace file change(s) under Full Access mode.`
+        });
       }
 
       // Apply approved patch batch through PermissionManager + ToolRegistry
       let applyResult;
       try {
-        this.permissionManager.assertFileApproval(task.id, patchSet.patchId);
+        this.permissionManager.assertFileApproval(task.id, patchSet.patchId, {
+          autoAllowed: Boolean(fileCheck.autoAllowed),
+          permissionMode: effectivePermissionMode,
+          patchSet
+        });
         this.transitionTaskState(task, AGENT_STATES.APPLYING_CHANGES);
         applyResult = await this.toolRegistry.executeTool(
           'applyPatch',

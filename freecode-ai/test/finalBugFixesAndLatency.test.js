@@ -963,8 +963,24 @@ async function test(name, fn) {
       assert.strictEqual(freshHttp.isLoopbackUrl('http://127.0.0.1:31415/v1/models'), true);
       assert.strictEqual(freshHttp.isLoopbackUrl('http://localhost:11434/api/tags'), true);
       assert.strictEqual(freshHttp.isLoopbackUrl('https://generativelanguage.googleapis.com/v1beta/models'), false);
-      assert.strictEqual(freshHttp.getFetchForUrl('http://127.0.0.1:31415/v1/models'), vsOrigMock);
-      assert.strictEqual(freshHttp.getFetchForUrl('https://generativelanguage.googleapis.com/v1beta/models'), vsPatchedWrapper);
+      const origHttpsProxy = process.env.HTTPS_PROXY;
+      delete process.env.HTTPS_PROXY;
+      delete process.env.https_proxy;
+      delete process.env.HTTP_PROXY;
+      delete process.env.http_proxy;
+      delete process.env.ALL_PROXY;
+      delete process.env.all_proxy;
+      try {
+        assert.strictEqual(freshHttp.getFetchForUrl('http://127.0.0.1:31415/v1/models'), vsOrigMock);
+        assert.strictEqual(freshHttp.getFetchForUrl('https://generativelanguage.googleapis.com/v1beta/models'), vsOrigMock, 'Remote HTTPS should bypass VS Code IPC wrapper when no proxy env is configured');
+
+        process.env.HTTPS_PROXY = 'http://proxy.internal:8080';
+        assert.strictEqual(freshHttp.getFetchForUrl('http://127.0.0.1:31415/v1/models'), vsOrigMock, 'Loopback must still bypass proxy when HTTPS_PROXY is set');
+        assert.strictEqual(freshHttp.getFetchForUrl('https://generativelanguage.googleapis.com/v1beta/models'), vsPatchedWrapper, 'Remote HTTPS should honor VS Code fetch wrapper when HTTPS_PROXY is set');
+      } finally {
+        if (origHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+        else process.env.HTTPS_PROXY = origHttpsProxy;
+      }
 
       const unitTestMock = async () => ({ ok: true });
       globalThis.fetch = unitTestMock;
@@ -1037,8 +1053,184 @@ async function test(name, fn) {
     assert(conn.message.includes('timed out'), `Expected mocked timeout reason in message, got: ${conn.message}`);
 
     const appJsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'app.js'), 'utf8');
-    assert(appJsSrc.includes('saveTestConnResetTimer'), 'app.js should protect Save & Test button with timeout fallback');
-    assert(appJsSrc.includes('model: selectedModel'), 'app.js should forward selectedModel in saveAndTestConnection');
+    assert.strictEqual(appJsSrc.includes('saveTestConnResetTimer'), true, 'app.js should protect Save & Test button with timeout fallback');
+    assert.strictEqual(appJsSrc.includes('model: selectedModel'), true, 'app.js should forward selectedModel in saveAndTestConnection');
+  });
+
+  await test('25. Full Access auto-runs chained && commands, git ops, and Windows flags without false prompts while keeping safety blocks', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-fullaccess-'));
+    try {
+      fs.mkdirSync(path.join(tmpWs, 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(tmpWs, 'sub', 'one.js'), 'console.log("SEG_ONE");\n');
+      fs.writeFileSync(path.join(tmpWs, 'two.js'), 'console.log("SEG_TWO");\n');
+      fs.writeFileSync(path.join(tmpWs, '.env'), 'SECRET_KEY=topsecret\n');
+
+      const { PermissionManager, TerminalPermissionMode } = require('../src/agent/permissionManager');
+      const { evaluateCommandPolicy } = require('../src/agent/tools/commandPolicy');
+      const { executeCommand } = require('../src/agent/tools/terminalTools');
+
+      const pm = new PermissionManager({ terminalMode: TerminalPermissionMode.FULL_ACCESS });
+
+      for (const cmd of [
+        'git status',
+        'git add .',
+        'git commit -m "msg"',
+        'git --version',
+        'curl http://localhost:3000',
+        'npm install && npm run build',
+        'cd sub && node one.js',
+        'python test.env.py',
+        'node config.key.js',
+        'cmd /c dir'
+      ]) {
+        const res = pm.requiresCommandApproval('task_fa', cmd, 'ap1', { workspaceRoot: tmpWs });
+        assert.strictEqual(res.blocked, false, `Command should not be blocked in Full Access: ${cmd} (${res.reason})`);
+        assert.strictEqual(res.required, false, `Command should NOT ask permission in Full Access: ${cmd} (${res.reason})`);
+      }
+
+      // Critical/high-risk and security-blocked commands still require confirmation or block
+      assert.strictEqual(pm.requiresCommandApproval('task_fa', 'rm -rf sub', 'ap2', { workspaceRoot: tmpWs }).required, true);
+      assert.strictEqual(pm.requiresCommandApproval('task_fa', 'git reset --hard', 'ap3', { workspaceRoot: tmpWs }).required, true);
+      assert.strictEqual(pm.requiresCommandApproval('task_fa', 'cat .env', 'ap4', { workspaceRoot: tmpWs }).required, true);
+      assert.strictEqual(pm.requiresCommandApproval('task_fa', 'echo ok && rm -rf sub', 'ap5', { workspaceRoot: tmpWs }).required, true);
+      assert.strictEqual(evaluateCommandPolicy('node two.js; rm -rf sub', { workspaceRoot: tmpWs, permissionMode: 'full_access' }).blocked, true);
+
+      // Real execution of safe chained `cd sub && node one.js && cd .. && node two.js`
+      const chainedRes = await executeCommand('cd sub && node one.js && cd .. && node two.js', {
+        workspaceRoot: tmpWs,
+        approvalGranted: true,
+        permissionMode: TerminalPermissionMode.FULL_ACCESS
+      });
+      assert.strictEqual(chainedRes.exitCode, 0);
+      assert.ok(chainedRes.output.includes('SEG_ONE'));
+      assert.ok(chainedRes.output.includes('SEG_TWO'));
+
+      // E2E ChatProvider -> AgentController: set Full Access -> chained command runs with 0 terminal prompts
+      const { ChatProvider } = require('../src/ui/chatProvider');
+      const { AgentController } = require('../src/agent/agentController');
+      const mem = new Map();
+      const memento = { get: (k, d) => (mem.has(k) ? mem.get(k) : d), update: async (k, v) => { mem.set(k, v); } };
+      const ac = new AgentController({
+        workspaceRoot: tmpWs,
+        context: { globalState: memento, secrets: { get: async () => null, store: async () => {}, delete: async () => {} }, storageUri: null },
+        providerFactory: { create: () => ({ complete: async () => ({ text: '{}' }) }) }
+      });
+      ac.initialize();
+      const cp = new ChatProvider({ extensionUri: { fsPath: path.join(__dirname, '..') }, chatController: null, agentController: ac });
+      let termPrompts = 0;
+      ac.onDidChange((evt) => {
+        if (evt.type === 'approvalRequired' && evt.approval && evt.approval.kind === 'terminal') termPrompts++;
+      });
+      await cp.handleMessage({ command: 'setTerminalPermissionMode', mode: TerminalPermissionMode.FULL_ACCESS });
+      const taskRes = await ac.startTask('Run chained scripts', {
+        workspaceRoot: tmpWs,
+        explicitCommands: ['cd sub && node one.js && cd .. && node two.js']
+      });
+      assert.strictEqual(termPrompts, 0, 'Full Access via ChatProvider must not prompt on ordinary chained commands');
+      assert.strictEqual(taskRes.status, 'COMPLETED');
+      assert.ok(taskRes.executionSummary.testResult.output.includes('SEG_ONE'));
+      assert.ok(taskRes.executionSummary.testResult.output.includes('SEG_TWO'));
+    } finally {
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
+  });
+
+  await test('26. @ file mention UI, getWorkspaceFiles filtering, button removal, and intent/context resolution work cleanly', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-mention-'));
+    try {
+      fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(tmpWs, 'app.py'), 'print("APP_MENTION_OK")\n');
+      fs.writeFileSync(path.join(tmpWs, 'src', 'helper.js'), 'exports.help = () => 42;\n');
+      fs.writeFileSync(path.join(tmpWs, '.env'), 'SECRET_TOKEN=hidden123\n');
+
+      const { ChatProvider } = require('../src/ui/chatProvider');
+      const { classifyIntent, IntentRoute } = require('../src/agent/intentRouter');
+      const { planExecutionCommands } = require('../src/agent/executionLoop');
+
+      // UI checks
+      const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'index.html'), 'utf8');
+      const appJsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'app.js'), 'utf8');
+      assert.strictEqual(indexHtml.includes('id="btn-attach-file"'), false, 'Mention file button must be removed');
+      assert.strictEqual(indexHtml.includes('id="at-mention-menu"'), true, '@ mention dropdown must be present');
+      assert.ok(indexHtml.toLowerCase().includes('type @ to mention a file'), 'Input placeholder should inform user about @ file mention');
+      assert.doesNotThrow(() => new Function(appJsSrc), 'app.js must remain syntactically valid');
+
+      // ChatProvider getWorkspaceFiles excludes .env and returns workspace files
+      const posted = [];
+      const cp = new ChatProvider({
+        extensionUri: { fsPath: path.join(__dirname, '..') },
+        chatController: null,
+        agentController: { workspaceRoot: tmpWs }
+      });
+      cp._view = { webview: { postMessage: (m) => posted.push(m) } };
+      await cp.handleMessage({ command: 'getWorkspaceFiles', query: '' });
+      const wsMsg = posted.find(m => m.type === 'workspaceFilesList');
+      assert(wsMsg, 'getWorkspaceFiles must post workspaceFilesList');
+      assert(wsMsg.files.includes('app.py'));
+      assert(wsMsg.files.includes('src/helper.js'));
+      assert(!wsMsg.files.includes('.env'), '.env must stay excluded from @ mention list');
+
+      // Chat @mention context resolution reads mentioned file safely
+      const ctxText = cp._resolveMentionedFilesContext('Explain @src/helper.js please');
+      assert.ok(ctxText.includes('exports.help = () => 42'));
+
+      // Agent intent routing & command planning strip @ cleanly
+      assert.strictEqual(classifyIntent('run @app.py', { hasWorkspace: true }).route, IntentRoute.AGENT);
+      assert.strictEqual(classifyIntent('run git status', { hasWorkspace: true }).route, IntentRoute.AGENT);
+      assert.deepStrictEqual(planExecutionCommands('run @app.py', {}, tmpWs), ['python app.py']);
+    } finally {
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
+  });
+
+  await test('27. Full Access auto-approves safe workspace create/modify patches while still confirming delete patches & non-Full-Access modes', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'laven-fa-file-'));
+    try {
+      const { PermissionManager, TerminalPermissionMode } = require('../src/agent/permissionManager');
+      const pm = new PermissionManager({ terminalMode: TerminalPermissionMode.FULL_ACCESS });
+
+      const createPatch = {
+        patchId: 'p_create',
+        files: [{ filePath: 'src/app.py', action: 'create' }]
+      };
+      const modifyPatch = {
+        patchId: 'p_modify',
+        files: [{ filePath: 'src/app.py', action: 'modify' }]
+      };
+      const deletePatch = {
+        patchId: 'p_delete',
+        files: [{ filePath: 'src/app.py', action: 'delete' }]
+      };
+      const envPatch = {
+        patchId: 'p_env',
+        files: [{ filePath: '.env', action: 'modify' }]
+      };
+
+      // Full Access auto-allows create/modify, confirms delete & sensitive files
+      assert.strictEqual(pm.evaluateFileApproval('t1', createPatch).required, false);
+      assert.strictEqual(pm.evaluateFileApproval('t1', createPatch).autoAllowed, true);
+      assert.strictEqual(pm.evaluateFileApproval('t1', modifyPatch).required, false);
+      assert.strictEqual(pm.evaluateFileApproval('t1', deletePatch).required, true);
+      assert.strictEqual(pm.evaluateFileApproval('t1', envPatch).required, true);
+      assert.strictEqual(pm.assertFileApproval('t1', 'p_create', { autoAllowed: true, patchSet: createPatch }), true);
+      assert.throws(() => pm.assertFileApproval('t1', 'p_delete', { autoAllowed: true, patchSet: deletePatch }), /not approved/i);
+
+      // Workspace Auto & Manual ALWAYS require file confirmation
+      await pm.setTerminalPermissionMode(TerminalPermissionMode.WORKSPACE_AUTO);
+      assert.strictEqual(pm.evaluateFileApproval('t1', createPatch).required, true);
+      assert.throws(() => pm.assertFileApproval('t1', 'p_create', { autoAllowed: true, patchSet: createPatch }), /not approved/i);
+
+      await pm.setTerminalPermissionMode(TerminalPermissionMode.MANUAL);
+      assert.strictEqual(pm.evaluateFileApproval('t1', createPatch).required, true);
+
+      // UI labels accurately describe Full Access file + command auto-execution
+      const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'index.html'), 'utf8');
+      const appJsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'app.js'), 'utf8');
+      assert.ok(indexHtml.includes('file edits (deletes/high-risk confirmed)'));
+      assert.ok(appJsSrc.includes('Auto-run commands & file edits'));
+    } finally {
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
   });
 
   Module.prototype.require = origRequire;

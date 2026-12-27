@@ -250,6 +250,12 @@ class InvestigatorRole extends BaseAgentRole {
       : [];
     targetFiles.forEach((rel) => addCandidate(rel, 100));
 
+    const goalRaw = String(taskContext.goal || '');
+    const atMentions = goalRaw.match(/@((?:[\w.-]+[\\/])*[\w.-]+)/g) || [];
+    for (const rawMention of atMentions) {
+      addCandidate(rawMention.slice(1).replace(/\\/g, '/'), 120);
+    }
+
     // Prefer files named by the user or whose names match meaningful task terms.
     const stopWords = new Set([
       'about', 'after', 'again', 'also', 'and', 'are', 'bug', 'bugs', 'check',
@@ -262,7 +268,7 @@ class InvestigatorRole extends BaseAgentRole {
       .split(/[^a-z0-9_./-]+/)
       .filter((word) => word.length >= 3 && !stopWords.has(word));
 
-    const goalRawLower = String(taskContext.goal || '').toLowerCase();
+    const goalRawLower = goalRaw.replace(/@((?:[\w.-]+[\\/])*[\w.-]+)/g, '$1').toLowerCase();
     for (const file of allFiles) {
       const lower = file.toLowerCase();
       const base = path.basename(lower);
