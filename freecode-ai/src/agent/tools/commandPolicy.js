@@ -31,7 +31,7 @@ const HIGH_RISK_RULES = [
   { rx: /(?:^|\s)(?:cat|type|head|tail|more|less|Get-Content)\s+[^\s]*(?:\.env|\.ssh|id_rsa|\.pem|\.key|\.p12)\b/i, code: 'SECRET_FILE_READ', warning: 'Reads sensitive credential or key file' }
 ];
 
-const SENSITIVE_FILE_REF_RX = /(?:^|[\\/\s"'])(?:\.env(?:$|[.\s"'])|id_rsa|id_ed25519|.*\.(?:pem|key|crt|p12|pfx))(?:\s|$|["'])/i;
+const SENSITIVE_FILE_REF_RX = /(?:^|[\\/\s"'])(?:\.env(?:\.(?!example\b|sample\b|template\b)[a-z0-9_-]+)?|id_rsa|id_ed25519|[^\s"']+\.(?:pem|key|crt|p12|pfx))(?=$|[\s"'])/i;
 const SHELL_META_RX = /[;\n\r`|&><]|\$\(/;
 const LONG_RUNNING_SERVER_RX = /\b(?:npm\s+run\s+(?:dev|start:dev|serve)|npm\s+start|yarn\s+(?:dev|start)|pnpm\s+(?:dev|start)|vite(?:\s|$)|next\s+dev|nodemon|uvicorn|flask\s+run|python3?\s+-m\s+http\.server)\b/i;
 
@@ -127,6 +127,42 @@ function resolveWorkingDirectory(workspaceRoot, requestedCwd) {
   return { valid: true, cwd: candidate, reason: null };
 }
 
+const WINDOWS_SLASH_SWITCH_RX = /^\/(?:[a-z?]|pid|im|fi|fo|nh|tn|tr|ao|ru|rp|sc|st|mo|et|rl|it|v|s|f|q|b|c|d|k|r|t|a|o|w|n|l|i|e|y)(?::.*)?$/i;
+
+function splitSafeAndChain(command) {
+  const segments = [];
+  let current = '';
+  let quote = null;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === '\\' && quote !== "'" && i + 1 < command.length) {
+        current += ch + command[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '&' && command[i + 1] === '&' && command[i + 2] !== '&') {
+      segments.push(current.trim());
+      current = '';
+      i++;
+      continue;
+    }
+    current += ch;
+  }
+  segments.push(current.trim());
+  return segments;
+}
+
 function hasUnquotedShellMeta(command) {
   let quote = null;
   for (let i = 0; i < command.length; i++) {
@@ -143,7 +179,14 @@ function hasUnquotedShellMeta(command) {
       quote = ch;
       continue;
     }
-    if (/[;\n\r`|&><]/.test(ch)) return true;
+    if (ch === '&') {
+      if (command[i + 1] === '&' && command[i + 2] !== '&') {
+        i++;
+        continue;
+      }
+      return true;
+    }
+    if (/[;\n\r`|><]/.test(ch)) return true;
     if (ch === '$' && command[i + 1] === '(') return true;
   }
   return false;
@@ -206,36 +249,14 @@ function isValidExecutableCommand(rawCommand, workspaceRoot = null) {
   return !isLikelyNaturalLanguageCommand(trimmed, parsed);
 }
 
-function parseCommand(rawCommand, workspaceRoot = null) {
-  const trimmed = String(rawCommand || '').trim();
-  let effectiveCommand = trimmed;
-  let effectiveCwd = workspaceRoot ? path.resolve(workspaceRoot) : process.cwd();
-  let hasUnsafeShellSyntax = false;
-
-  // Support benign `cd <subdir> && <single-cmd>` produced by workspace test detection
-  const cdPrefixMatch = trimmed.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;]+))\s*&&\s*(.+)$/i);
-  if (cdPrefixMatch) {
-    const subDir = cdPrefixMatch[1] || cdPrefixMatch[2] || cdPrefixMatch[3];
-    const innerCmd = cdPrefixMatch[4].trim();
-    const cwdCheck = resolveWorkingDirectory(workspaceRoot, subDir);
-    if (!cwdCheck.valid) {
-      hasUnsafeShellSyntax = true;
-    } else {
-      effectiveCwd = cwdCheck.cwd;
-      effectiveCommand = innerCmd;
-    }
-  }
-
-  if (hasUnquotedShellMeta(effectiveCommand)) {
-    hasUnsafeShellSyntax = true;
-  }
-
-  const hasOpenQuoteFlag = hasUnclosedQuote(effectiveCommand);
-  const tokens = tokenizeCommand(effectiveCommand);
+function parseSingleSegment(segmentCmd, effectiveCwd, workspaceRoot = null) {
+  const trimmed = String(segmentCmd || '').trim();
+  const hasOpenQuoteFlag = hasUnclosedQuote(trimmed);
+  const tokens = tokenizeCommand(trimmed);
   const executable = (tokens[0] || '').toLowerCase();
+  const baseExecutable = path.basename(executable).replace(/\.(?:exe|cmd|bat)$/i, '');
   const args = tokens.slice(1);
 
-  // Check path traversal in arguments
   let pathEscapeReason = null;
   if (workspaceRoot) {
     for (const arg of args) {
@@ -247,6 +268,8 @@ function parseCommand(rawCommand, workspaceRoot = null) {
         pathCandidate = arg.slice(eqIdx + 1);
         if (!pathCandidate) continue;
       }
+      const isWinSwitch = process.platform === 'win32' && WINDOWS_SLASH_SWITCH_RX.test(pathCandidate);
+      if (isWinSwitch) continue;
       if (pathCandidate.includes('..')) {
         const resolvedArg = path.resolve(effectiveCwd, pathCandidate);
         if (!isWithinDirectory(workspaceRoot, resolvedArg)) {
@@ -254,7 +277,6 @@ function parseCommand(rawCommand, workspaceRoot = null) {
           break;
         }
       } else if (path.isAbsolute(pathCandidate) && !isWithinDirectory(workspaceRoot, pathCandidate)) {
-        // Allow standard runtime paths only if not referencing sensitive system/external files
         if (!/^\/dev\/null$/i.test(pathCandidate)) {
           pathEscapeReason = `Absolute path "${arg}" is outside workspace root.`;
           break;
@@ -265,15 +287,89 @@ function parseCommand(rawCommand, workspaceRoot = null) {
 
   return {
     rawCommand: trimmed,
-    effectiveCommand,
+    effectiveCommand: trimmed,
     effectiveCwd,
     executable,
-    baseExecutable: path.basename(executable).replace(/\.(?:exe|cmd|bat)$/i, ''),
+    baseExecutable,
     args,
     tokens,
     hasUnclosedQuote: hasOpenQuoteFlag,
-    hasUnsafeShellSyntax,
+    hasUnsafeShellSyntax: false,
     pathEscapeReason
+  };
+}
+
+function parseCommand(rawCommand, workspaceRoot = null) {
+  const trimmed = String(rawCommand || '').trim();
+  const defaultCwd = workspaceRoot ? path.resolve(workspaceRoot) : process.cwd();
+  let effectiveCommand = trimmed;
+  let effectiveCwd = defaultCwd;
+  let hasUnsafeShellSyntax = hasUnquotedShellMeta(trimmed);
+
+  const rawSegments = hasUnsafeShellSyntax ? [trimmed] : splitSafeAndChain(trimmed);
+  if (rawSegments.some(seg => !seg)) {
+    hasUnsafeShellSyntax = true;
+  }
+
+  const parsedSegments = [];
+  let runningCwd = defaultCwd;
+  let cdEscapeError = false;
+
+  if (!hasUnsafeShellSyntax && rawSegments.length > 1) {
+    for (const seg of rawSegments) {
+      const cdMatch = seg.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;]+))$/i);
+      if (cdMatch) {
+        const subDir = cdMatch[1] || cdMatch[2] || cdMatch[3];
+        const cwdCheck = resolveWorkingDirectory(workspaceRoot, path.isAbsolute(subDir) ? subDir : path.resolve(runningCwd, subDir));
+        if (!cwdCheck.valid) {
+          cdEscapeError = true;
+          hasUnsafeShellSyntax = true;
+          break;
+        }
+        runningCwd = cwdCheck.cwd;
+      } else {
+        parsedSegments.push(parseSingleSegment(seg, runningCwd, workspaceRoot));
+      }
+    }
+  }
+
+  if (parsedSegments.length === 1) {
+    const single = parsedSegments[0];
+    return {
+      ...single,
+      rawCommand: trimmed,
+      hasUnsafeShellSyntax: hasUnsafeShellSyntax || single.hasUnsafeShellSyntax,
+      segments: parsedSegments
+    };
+  }
+
+  if (parsedSegments.length > 1) {
+    effectiveCwd = parsedSegments[0].effectiveCwd;
+    effectiveCommand = parsedSegments[0].effectiveCommand;
+    const firstNonEmpty = parsedSegments[0];
+    const combinedPathEscape = (parsedSegments.find(s => s.pathEscapeReason) || {}).pathEscapeReason || null;
+    const combinedOpenQuote = parsedSegments.some(s => s.hasUnclosedQuote);
+    return {
+      rawCommand: trimmed,
+      effectiveCommand,
+      effectiveCwd,
+      executable: firstNonEmpty.executable,
+      baseExecutable: firstNonEmpty.baseExecutable,
+      args: firstNonEmpty.args,
+      tokens: firstNonEmpty.tokens,
+      hasUnclosedQuote: combinedOpenQuote,
+      hasUnsafeShellSyntax: hasUnsafeShellSyntax || cdEscapeError,
+      pathEscapeReason: combinedPathEscape,
+      segments: parsedSegments
+    };
+  }
+
+  const single = parseSingleSegment(effectiveCommand, effectiveCwd, workspaceRoot);
+  return {
+    ...single,
+    rawCommand: trimmed,
+    hasUnsafeShellSyntax: hasUnsafeShellSyntax || single.hasUnsafeShellSyntax,
+    segments: [single]
   };
 }
 
@@ -332,9 +428,11 @@ function classifyCommand(parsed) {
   } else if (LONG_RUNNING_SERVER_RX.test(parsed.effectiveCommand)) {
     category = 'server';
   } else if (
-    exe === 'git' && /^(?:status|diff|log|branch|show|rev-parse)$/.test(arg0)
+    (exe === 'git' && /^(?:status|diff|log|branch|show|rev-parse|rev-list|ls-files|remote|describe|version|--version|-v)$/.test(arg0)) ||
+    /^(?:--version|-v|-V|version)$/.test(arg0) && parsed.args.length === 1
   ) {
     category = 'git_safe';
+    if (exe !== 'git') category = 'safe_read';
   } else if (exe === 'git') {
     category = 'git_mutating';
   } else if (
@@ -342,7 +440,14 @@ function classifyCommand(parsed) {
     ((exe === 'python' || exe === 'python3' || exe === 'py') && arg0 !== '-c')
   ) {
     category = 'workspace_runtime';
-  } else if (/^(?:ls|dir|pwd|echo|which|where)$/.test(exe) || parsed.args.includes('--version')) {
+  } else if (
+    /^(?:ls|dir|pwd|echo|which|where)$/.test(exe) ||
+    parsed.args.includes('--version') ||
+    parsed.args.includes('-v') ||
+    parsed.args.includes('-V') ||
+    (exe === 'npm' && /^(?:list|ls|view|show|outdated)$/.test(arg0)) ||
+    ((exe === 'pip' || exe === 'pip3') && /^(?:list|show|freeze)$/.test(arg0))
+  ) {
     category = 'safe_read';
   } else if (/^(?:curl|wget|iwr|ssh|scp)$/.test(exe)) {
     category = 'network';
@@ -445,7 +550,13 @@ function evaluateCommandPolicy(command, options = {}) {
 
   if (mode === TerminalPermissionMode.WORKSPACE_AUTO) {
     const autoAllowCategories = new Set(['safe_read', 'safe_test', 'safe_build', 'git_safe', 'workspace_runtime', 'server']);
-    const allowedAutomatically = autoAllowCategories.has(classification.category);
+    const segments = Array.isArray(parsed.segments) && parsed.segments.length > 1 ? parsed.segments : null;
+    const allowedAutomatically = segments
+      ? segments.every(seg => {
+        const segCls = classifyCommand(seg);
+        return !segCls.isDestructive && !segCls.isSensitive && segCls.category !== 'high_risk' && autoAllowCategories.has(segCls.category);
+      })
+      : autoAllowCategories.has(classification.category);
     return {
       allowedAutomatically,
       requiresApproval: !allowedAutomatically,
@@ -459,10 +570,15 @@ function evaluateCommandPolicy(command, options = {}) {
     };
   }
 
-  // FULL_ACCESS: allows broader safe/dev operations within OS & workspace scope,
-  // while high-risk ops already forced requiresApproval: true above.
-  const fullAccessConfirmCategories = new Set(['network', 'git_mutating']);
-  const allowedAutomatically = !fullAccessConfirmCategories.has(classification.category);
+  // FULL_ACCESS: executes ordinary commands within OS & workspace permissions without prompting;
+  // high-risk, destructive, sensitive, and security-blocked commands already require confirmation or are blocked above.
+  const segments = Array.isArray(parsed.segments) && parsed.segments.length > 1 ? parsed.segments : null;
+  const allowedAutomatically = segments
+    ? segments.every(seg => {
+      const segCls = classifyCommand(seg);
+      return !segCls.isDestructive && !segCls.isSensitive && segCls.category !== 'high_risk';
+    })
+    : true;
   return {
     allowedAutomatically,
     requiresApproval: !allowedAutomatically,

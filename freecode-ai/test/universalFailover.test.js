@@ -550,7 +550,7 @@ async function test(name, fn) {
       providerFactory,
       stagePolicy: DEFAULT_STAGE_04_POLICY
     });
-    await controller.setTerminalPermissionMode(TerminalPermissionMode.FULL_ACCESS);
+    await controller.setTerminalPermissionMode(TerminalPermissionMode.WORKSPACE_AUTO);
 
     let fileApprovals = 0;
     controller.onDidChange((evt) => {
@@ -566,7 +566,7 @@ async function test(name, fn) {
     );
 
     assert.strictEqual(result.status, AGENT_STATES.COMPLETED);
-    assert.strictEqual(fileApprovals, 1, 'Stage 03 file_edit approval must still be requested once');
+    assert.strictEqual(fileApprovals, 1, 'Stage 03 file_edit approval must be requested under Workspace Auto');
     assert(geminiCalls >= 1, 'Gemini must take over seamlessly');
     assert(fs.existsSync(path.join(ws, 'dist', 'index.html')), 'Real npm run build must create dist/index.html');
     assert(result.executionSummary.testResult && result.executionSummary.testResult.output.includes('BUILD_LAVEN_STUDIO_OK'));

@@ -14,6 +14,7 @@ const { FallbackManager } = require('../router/fallbackManager');
 const { classifyIntent, IntentRoute } = require('../agent/intentRouter');
 const { AGENT_STATES } = require('../agent/agentStates');
 const { ReportGenerator } = require('../agent/reportGenerator');
+const { fileTools } = require('../agent/tools/fileTools');
 
 class ChatProvider {
   /**
@@ -212,6 +213,42 @@ class ChatProvider {
           this.postMessage({ type: 'terminalPermissionModeUpdated', mode });
         }
         break;
+
+      case 'getWorkspaceFiles': {
+        const wsRoot = this._getWorkspaceRoot();
+        let activeFile = null;
+        try {
+          const activeDoc = vscode && vscode.window && vscode.window.activeTextEditor
+            ? vscode.window.activeTextEditor.document
+            : null;
+          if (wsRoot && activeDoc && activeDoc.uri && activeDoc.uri.fsPath) {
+            const relActive = path.relative(wsRoot, activeDoc.uri.fsPath).replace(/\\/g, '/');
+            if (relActive && !relActive.startsWith('..') && !path.isAbsolute(relActive)) {
+              activeFile = relActive;
+            }
+          }
+        } catch (_) {}
+
+        let files = [];
+        if (wsRoot) {
+          try {
+            const scan = fileTools.scanWorkspace(wsRoot, { maxEntries: 500 });
+            files = Array.isArray(scan.files) ? scan.files : [];
+          } catch (_) {
+            files = [];
+          }
+        }
+        if (activeFile && !files.includes(activeFile)) {
+          files.unshift(activeFile);
+        }
+        this.postMessage({
+          type: 'workspaceFilesList',
+          files,
+          activeFile,
+          query: message.query || ''
+        });
+        break;
+      }
 
       case 'attachActiveFile': {
         const wsRoot = this._getWorkspaceRoot();
@@ -835,16 +872,26 @@ class ChatProvider {
         });
       };
 
-      // 4. Delegate to ChatController
+      // 4. Resolve any @mentioned workspace files for conversational Chat context (read-only, secret-redacted)
+      const mentionedFilesContext = this._resolveMentionedFilesContext(trimmed);
+
+      // 5. Delegate to ChatController
       const streamingProvider = this.chatController.activeProvider === PROVIDERS.FREELLMAPI;
+      const chatOpts = {
+        signal: chatSignal,
+        onAttempt,
+        onFailover,
+        timeoutMs: 15000,
+        mentionedFilesContext
+      };
       const result = streamingProvider
         ? await this.chatController.sendMessageStream(text, (chunk, fullText) => {
           this.postMessage({
             type: 'messageDelta',
             message: { role: 'assistant', content: fullText }
           });
-        }, { signal: chatSignal, onAttempt, onFailover, timeoutMs: 15000 })
-        : await this.chatController.sendMessage(text, { signal: chatSignal, onAttempt, onFailover, timeoutMs: 15000 });
+        }, chatOpts)
+        : await this.chatController.sendMessage(text, chatOpts);
 
       // 5. Return assistant response
       this.postMessage({
@@ -932,6 +979,33 @@ class ChatProvider {
         this.postMessage({ type: 'status', status: 'ready' });
       }
     }
+  }
+
+  _resolveMentionedFilesContext(rawText, maxFiles = 3, maxTotalChars = 4500) {
+    const wsRoot = this._getWorkspaceRoot();
+    if (!wsRoot || !rawText) return '';
+    const matches = String(rawText).match(/(?:^|\s)@((?:[\w.-]+[\\/])*[\w.-]+)/g) || [];
+    if (matches.length === 0) return '';
+
+    const seen = new Set();
+    const parts = [];
+    let totalChars = 0;
+    for (const rawMatch of matches) {
+      if (parts.length >= maxFiles || totalChars >= maxTotalChars) break;
+      const rel = rawMatch.trim().slice(1).replace(/\\/g, '/').replace(/[.,!?;:]+$/, '');
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
+      try {
+        const readRes = fileTools.readWorkspaceFile(wsRoot, rel, {
+          maxBytes: Math.min(2000, maxTotalChars - totalChars)
+        });
+        if (readRes && typeof readRes.content === 'string') {
+          parts.push(`--- Mentioned file: ${readRes.filePath}${readRes.truncated ? ' (truncated)' : ''} ---\n${readRes.content}`);
+          totalChars += readRes.content.length;
+        }
+      } catch (_) {}
+    }
+    return parts.join('\n\n');
   }
 
   _getRecentChatContext(limit = 4, maxChars = 6000) {

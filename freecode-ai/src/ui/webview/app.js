@@ -10,7 +10,7 @@
   const emptyState = document.getElementById('empty-state');
   const promptInput = document.getElementById('prompt-input');
   const sendBtn = document.getElementById('btn-send');
-  const attachFileBtn = document.getElementById('btn-attach-file');
+  const atMentionMenu = document.getElementById('at-mention-menu');
   const permissionModeBtn = document.getElementById('btn-permission-mode');
   const permissionModeMenu = document.getElementById('permission-mode-menu');
   const permissionModeOptions = permissionModeMenu ? permissionModeMenu.querySelectorAll('.permission-mode-option') : [];
@@ -123,9 +123,9 @@
   let modalTargetProvider = null;
 
   const PERMISSION_MODE_LABELS = {
-    manual: 'Manual (Confirm every command)',
-    workspace_auto: 'Workspace Auto (Safe workspace commands)',
-    full_access: 'Full Access (Broad workspace execution; high-risk confirmed)'
+    manual: 'Manual (Confirm commands & file edits)',
+    workspace_auto: 'Workspace Auto (Auto-run safe commands; confirm file edits)',
+    full_access: 'Full Access (Auto-run commands & file edits; deletes/high-risk confirmed)'
   };
 
   function applyPermissionModeUi(mode) {
@@ -186,18 +186,186 @@
       });
     });
     document.addEventListener('click', (e) => {
-      if (permissionModeMenu.style.display === 'flex' && !permissionModeMenu.contains(e.target) && e.target !== permissionModeBtn) {
+      if (permissionModeMenu.style.display === 'flex' && !permissionModeMenu.contains(e.target) && e.target !== permissionModeBtn && !permissionModeBtn.contains(e.target)) {
         setPermissionMenuOpen(false);
+      }
+      if (atMentionMenu && atMentionMenu.style.display === 'flex' && !atMentionMenu.contains(e.target) && e.target !== promptInput) {
+        closeAtMentionMenu();
+      }
+    });
+  } else {
+    document.addEventListener('click', (e) => {
+      if (atMentionMenu && atMentionMenu.style.display === 'flex' && !atMentionMenu.contains(e.target) && e.target !== promptInput) {
+        closeAtMentionMenu();
       }
     });
   }
 
-  if (attachFileBtn) {
-    attachFileBtn.addEventListener('click', () => {
-      if (vscode) {
-        vscode.postMessage({ command: 'attachActiveFile' });
+  // @ File Mention Autocomplete State & Helpers
+  let atMentionOpen = false;
+  let atMentionActiveIndex = 0;
+  let atMentionStartPos = -1;
+  let atMentionEndPos = -1;
+  let atMentionItems = [];
+  let cachedWorkspaceFiles = [];
+  let cachedActiveFile = null;
+  let lastWorkspaceFetchAt = 0;
+
+  function getAtMentionMatch() {
+    if (!promptInput) return null;
+    const cursor = typeof promptInput.selectionStart === 'number'
+      ? promptInput.selectionStart
+      : promptInput.value.length;
+    const beforeCursor = promptInput.value.slice(0, cursor);
+    const match = beforeCursor.match(/(^|\s)@([^\s@]*)$/);
+    if (!match) return null;
+    const atIndex = cursor - match[2].length - 1;
+    return {
+      start: atIndex,
+      end: cursor,
+      query: match[2] || ''
+    };
+  }
+
+  function closeAtMentionMenu() {
+    atMentionOpen = false;
+    atMentionActiveIndex = 0;
+    atMentionStartPos = -1;
+    atMentionEndPos = -1;
+    atMentionItems = [];
+    if (atMentionMenu) {
+      atMentionMenu.style.display = 'none';
+      atMentionMenu.innerHTML = '';
+    }
+  }
+
+  function filterMentionFiles(files, query, activeFile) {
+    const list = Array.isArray(files) ? files : [];
+    const q = String(query || '').trim().toLowerCase();
+    const scored = [];
+    for (const rel of list) {
+      const lower = rel.toLowerCase();
+      const base = rel.split('/').pop().toLowerCase();
+      if (q && !lower.includes(q)) continue;
+      let score = 0;
+      if (activeFile && rel === activeFile) score += 200;
+      if (!q) score += 10;
+      else if (base === q) score += 120;
+      else if (base.startsWith(q)) score += 90;
+      else if (base.includes(q)) score += 60;
+      else if (lower.startsWith(q)) score += 40;
+      else score += 20;
+      scored.push({ rel, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
+    return scored.slice(0, 50).map(s => s.rel);
+  }
+
+  function renderAtMentionMenu(query = '') {
+    if (!atMentionMenu || !atMentionOpen) return;
+    const filtered = filterMentionFiles(cachedWorkspaceFiles, query, cachedActiveFile);
+    atMentionItems = filtered;
+    if (atMentionActiveIndex >= filtered.length) atMentionActiveIndex = 0;
+    if (atMentionActiveIndex < 0) atMentionActiveIndex = 0;
+
+    atMentionMenu.innerHTML = '';
+    const header = document.createElement('div');
+    header.className = 'at-mention-header';
+    header.innerHTML = '<span>Workspace Files</span><span>↑↓ · Enter to mention</span>';
+    atMentionMenu.appendChild(header);
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'at-mention-empty';
+      empty.textContent = cachedWorkspaceFiles.length === 0
+        ? 'No workspace files found (open a folder in VS Code)'
+        : `No files matching "${query}"`;
+      atMentionMenu.appendChild(empty);
+      atMentionMenu.style.display = 'flex';
+      return;
+    }
+
+    filtered.forEach((relPath, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `at-mention-item${idx === atMentionActiveIndex ? ' active' : ''}`;
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', idx === atMentionActiveIndex ? 'true' : 'false');
+      const parts = relPath.split('/');
+      const name = parts.pop() || relPath;
+      const dir = parts.join('/');
+
+      const mainSpan = document.createElement('span');
+      mainSpan.className = 'at-mention-main';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'at-mention-name';
+      nameEl.textContent = name;
+      mainSpan.appendChild(nameEl);
+      if (dir) {
+        const pathEl = document.createElement('span');
+        pathEl.className = 'at-mention-path';
+        pathEl.textContent = dir;
+        mainSpan.appendChild(pathEl);
       }
+      btn.appendChild(mainSpan);
+
+      if (cachedActiveFile && relPath === cachedActiveFile) {
+        const badge = document.createElement('span');
+        badge.className = 'at-mention-badge';
+        badge.textContent = 'Open';
+        btn.appendChild(badge);
+      }
+
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        insertAtMention(relPath);
+      });
+      atMentionMenu.appendChild(btn);
     });
+
+    atMentionMenu.style.display = 'flex';
+    const activeEl = atMentionMenu.querySelector('.at-mention-item.active');
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function insertAtMention(filePath) {
+    if (!promptInput || !filePath || atMentionStartPos < 0) return;
+    const val = promptInput.value;
+    const before = val.slice(0, atMentionStartPos);
+    const after = val.slice(atMentionEndPos);
+    const insertion = `@${filePath} `;
+    promptInput.value = `${before}${insertion}${after}`;
+    const newCursor = before.length + insertion.length;
+    if (typeof promptInput.setSelectionRange === 'function') {
+      promptInput.setSelectionRange(newCursor, newCursor);
+    }
+    promptInput.style.height = 'auto';
+    promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px';
+    closeAtMentionMenu();
+    promptInput.focus();
+  }
+
+  function updateAtMentionFromInput() {
+    const match = getAtMentionMatch();
+    if (!match) {
+      if (atMentionOpen) closeAtMentionMenu();
+      return;
+    }
+    const justOpened = !atMentionOpen;
+    atMentionOpen = true;
+    atMentionStartPos = match.start;
+    atMentionEndPos = match.end;
+    if (justOpened) atMentionActiveIndex = 0;
+
+    renderAtMentionMenu(match.query);
+
+    const now = Date.now();
+    if (vscode && (justOpened || cachedWorkspaceFiles.length === 0 || now - lastWorkspaceFetchAt > 2500)) {
+      lastWorkspaceFetchAt = now;
+      vscode.postMessage({ command: 'getWorkspaceFiles', query: match.query });
+    }
   }
   let cachedProvidersList = [];
   let modalModels = [];
@@ -245,6 +413,10 @@
 
   // 1. Navigation / Tab Switching
   function switchTab(tabId) {
+    if (tabId !== 'chat') {
+      closeAtMentionMenu();
+      setPermissionMenuOpen(false);
+    }
     tabButtons.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tabId);
     });
@@ -717,6 +889,7 @@
     const text = promptInput.value.trim();
     if (!text) return;
 
+    closeAtMentionMenu();
     if (vscode) {
       const payload = {
         command: 'sendMessage',
@@ -951,6 +1124,37 @@
 
   if (promptInput) {
     promptInput.addEventListener('keydown', (e) => {
+      if (atMentionOpen && atMentionItems.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          atMentionActiveIndex = (atMentionActiveIndex + 1) % atMentionItems.length;
+          const m = getAtMentionMatch();
+          renderAtMentionMenu(m ? m.query : '');
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          atMentionActiveIndex = (atMentionActiveIndex - 1 + atMentionItems.length) % atMentionItems.length;
+          const m = getAtMentionMatch();
+          renderAtMentionMenu(m ? m.query : '');
+          return;
+        }
+        if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+          e.preventDefault();
+          insertAtMention(atMentionItems[atMentionActiveIndex]);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeAtMentionMenu();
+          return;
+        }
+      } else if (atMentionOpen && e.key === 'Escape') {
+        e.preventDefault();
+        closeAtMentionMenu();
+        return;
+      }
+
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendMessage();
@@ -960,6 +1164,11 @@
     promptInput.addEventListener('input', () => {
       promptInput.style.height = 'auto';
       promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px';
+      updateAtMentionFromInput();
+    });
+
+    promptInput.addEventListener('click', () => {
+      if (atMentionOpen) updateAtMentionFromInput();
     });
   }
 
@@ -2091,9 +2300,18 @@
         applyPermissionModeUi(msg.mode);
         break;
 
+      case 'workspaceFilesList':
+        cachedWorkspaceFiles = Array.isArray(msg.files) ? msg.files : [];
+        cachedActiveFile = msg.activeFile || null;
+        if (atMentionOpen) {
+          const m = getAtMentionMatch();
+          renderAtMentionMenu(m ? m.query : (msg.query || ''));
+        }
+        break;
+
       case 'attachFileReference':
         if (promptInput && msg.filePath) {
-          const ref = msg.filePath;
+          const ref = `@${msg.filePath}`;
           const cur = promptInput.value;
           promptInput.value = cur ? `${cur.trimEnd()} ${ref} ` : `${ref} `;
           promptInput.focus();

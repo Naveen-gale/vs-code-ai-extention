@@ -116,9 +116,10 @@ function classifyIntent(text, options = {}) {
     }
   }
 
-  // 1. Explicit code-execution or workspace action requests
+  // 1. Explicit code-execution or workspace action requests (strip `@` prefix so `@file.py` matches cleanly)
+  const normalizedForMatch = raw.replace(/@((?:[\w.-]+[\\/])*[\w.-]+)/g, '$1');
   const hasWorkspaceRef = WORKSPACE_NOUN_RX.test(raw);
-  const hasFileRef = FILE_EXT_RX.test(raw);
+  const hasFileRef = FILE_EXT_RX.test(normalizedForMatch);
   const hasAgentVerb = AGENT_ACTION_VERBS_RX.test(raw);
   const hasInvestigationTarget = INVESTIGATION_TARGET_RX.test(raw);
   const hasCodeFence = raw.includes('```');
@@ -151,7 +152,7 @@ function classifyIntent(text, options = {}) {
       ) ||
       (Boolean(options.hasWorkspace || hasWorkspaceRef) && PROJECT_QUESTION_RX.test(raw))
     );
-  const explicitCommandRequest = /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|(?:(?:python3?|py|node)\s+)?(?:"[^"]+\.(?:py|js|cjs|mjs)"|'[^']+\.(?:py|js|cjs|mjs)'|[\w./-]+\.(?:py|js|cjs|mjs)\b))|install\s+(?:the\s+)?dependencies\b|npm\s+(?:install|test|run\s+[\w:-]+)\b|pip\s+install\b|pytest\b|start\s+(?:the\s+)?(?:dev\s+)?server\b|build\s+(?:the\s+)?project\b)/i.test(raw) || (hasFileRef && /\brun\s+it\b/i.test(raw));
+  const explicitCommandRequest = /\b(?:run\s+(?:the\s+(?:terminal\s+)?command\s+|my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+(?:test|install|run\s+[\w:-]+|-[vV]|--version)|(?:python3?|py)\s+(?:-[vV]|--version)|node\s+(?:-[vV]|--version)|git\s+(?:status|diff|log|branch|add|commit|init|checkout)|dir|ls|pwd|echo|pytest|pip\s+install|(?:(?:python3?|py|node)\s+)?(?:"[^"]+\.(?:py|js|cjs|mjs)"|'[^']+\.(?:py|js|cjs|mjs)'|[\w./-]+\.(?:py|js|cjs|mjs)\b))|install\s+(?:the\s+)?(?:dependencies|packages?|[a-z0-9@._/-]+)\b|npm\s+(?:install|test|run\s+[\w:-]+)\b|pip\s+install\b|pytest\b|start\s+(?:the\s+)?(?:dev\s+)?server\b|build\s+(?:the\s+)?project\b)/i.test(normalizedForMatch) || (hasFileRef && /\brun\s+it\b/i.test(normalizedForMatch));
 
   if (
     explicitProjectUnderstanding ||
@@ -176,7 +177,10 @@ function classifyIntent(text, options = {}) {
   // Explicit run project / tests / scripts / build / install is an agent task
   if (
     !CONVERSATIONAL_PREFIX.test(raw) &&
-    /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|(?:(?:python3?|py|node)\s+)?(?:"[^"]+\.(?:py|js|cjs|mjs)"|'[^']+\.(?:py|js|cjs|mjs)'|[\w./-]+\.(?:py|js|cjs|mjs)\b))|install\s+(?:the\s+)?dependencies\b|npm\s+(?:install|test|run\s+[\w:-]+)\b|pip\s+install\b|pytest\b|diagnose\s+errors?\b|start\s+(?:the\s+)?(?:dev\s+)?server\b|build\s+(?:the\s+)?project\b)/i.test(raw)
+    (
+      (explicitCommandRequest && !explicitFileCreateOrAdd && !explicitImplementation) ||
+      /\b(?:run\s+(?:my\s+|the\s+)?(?:project|app|server|tests?|test\s+suite|build|npm\s+test|(?:(?:python3?|py|node)\s+)?(?:"[^"]+\.(?:py|js|cjs|mjs)"|'[^']+\.(?:py|js|cjs|mjs)'|[\w./-]+\.(?:py|js|cjs|mjs)\b))|install\s+(?:the\s+)?dependencies\b|npm\s+(?:install|test|run\s+[\w:-]+)\b|pip\s+install\b|pytest\b|diagnose\s+errors?\b|start\s+(?:the\s+)?(?:dev\s+)?server\b|build\s+(?:the\s+)?project\b)/i.test(normalizedForMatch)
+    )
   ) {
     return {
       route: IntentRoute.AGENT,
