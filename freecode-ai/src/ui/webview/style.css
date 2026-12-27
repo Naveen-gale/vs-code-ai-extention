@@ -390,8 +390,8 @@ body {
   display: flex;
   flex-direction: column;
   border-radius: var(--radius);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.62;
   word-break: break-word;
 }
 
@@ -411,8 +411,8 @@ body {
 
 .message-bubble.user .user-text {
   white-space: pre-wrap;
-  font-size: 12.5px;
-  line-height: 1.48;
+  font-size: 13.5px;
+  line-height: 1.52;
 }
 
 .message-bubble.assistant {
@@ -506,19 +506,19 @@ body {
 
 /* Markdown Formatted Content */
 .md-content {
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.64;
   color: var(--text-main);
   word-break: break-word;
 }
 
 .md-para {
   margin: 6px 0;
-  line-height: 1.6;
+  line-height: 1.64;
 }
 
 .md-h1 {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
   margin: 12px 0 6px 0;
   padding-bottom: 4px;
@@ -527,14 +527,14 @@ body {
 }
 
 .md-h2 {
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 600;
   margin: 10px 0 6px 0;
   color: var(--text-main);
 }
 
 .md-h3 {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   margin: 8px 0 4px 0;
   color: var(--text-main);
@@ -552,7 +552,7 @@ body {
 
 .subheading-badge {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -563,7 +563,7 @@ body {
 
 .subheading-text {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--text-main);
 }
 
@@ -594,15 +594,15 @@ body {
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  font-size: 11.5px;
+  font-size: 13px;
   margin-bottom: 6px;
   color: var(--text-main);
 }
 
 .callout-body {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-main);
-  line-height: 1.55;
+  line-height: 1.58;
 }
 
 .md-list,
@@ -613,8 +613,8 @@ body {
 
 .md-list li,
 .md-olist li {
-  margin: 4px 0;
-  line-height: 1.55;
+  margin: 5px 0;
+  line-height: 1.62;
 }
 
 .md-list li::marker {
@@ -632,7 +632,7 @@ body {
 
 .md-inline-code {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12.5px;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--border-subtle);
   padding: 1px 4px;
@@ -730,8 +730,8 @@ body {
   padding: 12px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
+  font-size: 12.5px;
+  line-height: 1.58;
   tab-size: 4;
 }
 
@@ -1757,8 +1757,8 @@ textarea#prompt-input {
   border: none;
   border-radius: 0;
   font-family: inherit;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  line-height: 1.48;
   resize: none;
   outline: none;
 }

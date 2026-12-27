@@ -291,6 +291,20 @@ async function test(name, fn) {
     assert.ok(!appJs.includes('url(#laven-gem-grad)'), 'Gemini SVG must not use duplicate/hidden-DOM <defs> gradient ID');
     assert.ok(!/#38bdf8|#c084fc|#4ade80/i.test(html), 'Usage view must not use neon inline badge colors');
     assert.ok(html.includes('id="modal-group-selection-mode"'), 'FreeLLMAPI routing group must toggle cleanly');
+    assert.ok(!appJs.includes('active-model-tag'), 'AI responses must not render model name badges');
+    assert.ok(!appJs.includes('token-pill'), 'AI responses must not render noisy token pill metadata');
+    assert.ok(/\.md-content\s*\{[^}]*font-size:\s*13\.5px/i.test(css), 'AI response font must be enlarged to 13.5px');
+    const bulletSample = ReportGenerator.formatChatResponse({
+      status: AGENT_STATES.INVESTIGATION_COMPLETED,
+      executionSummary: {
+        summary: 'Found bug in add().',
+        inspectedFiles: ['math.js'],
+        searchHits: [{ filePath: 'math.js', line: 2, preview: 'return a - b;' }]
+      }
+    });
+    assert.ok(bulletSample.includes('- **Finding:**'), 'Investigation output must be concise bullet points');
+    assert.ok(!bulletSample.includes('**Files inspected**'), 'Duplicate Files inspected section must be removed');
+    assert.ok(!bulletSample.includes('**Relevant evidence**'), 'Duplicate Relevant evidence section must be removed');
     assert.ok(html.includes('id="composer-provider-btn"'));
     assert.ok(html.includes('id="manage-modal"'));
     assert.ok(!html.includes('id="btn-attach-file"'));
