@@ -2734,6 +2734,7 @@
 
     switch (msg.type) {
       case 'init': {
+        dismissSplash();
         const isReady = Boolean(msg.state && msg.state.provider && msg.state.hasKey !== false);
         if (isReady) {
           currentActiveProvider = msg.state.provider;
@@ -3051,6 +3052,34 @@
       }
     }
   });
+
+  // First-load logo splash controller (runs once per webview lifetime)
+  const splashEl = document.getElementById('laven-splash');
+  const splashStartedAt = Date.now();
+  let splashDismissed = false;
+  let splashFallbackTimer = null;
+
+  function dismissSplash() {
+    if (splashDismissed) return;
+    splashDismissed = true;
+    if (splashFallbackTimer) {
+      clearTimeout(splashFallbackTimer);
+      splashFallbackTimer = null;
+    }
+    if (!splashEl) return;
+    const minDurationMs = 650;
+    const waitMs = Math.max(0, minDurationMs - (Date.now() - splashStartedAt));
+    setTimeout(() => {
+      splashEl.classList.add('is-hidden');
+      setTimeout(() => {
+        if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
+      }, 320);
+    }, waitMs);
+  }
+
+  if (splashEl) {
+    splashFallbackTimer = setTimeout(dismissSplash, 1800);
+  }
 
   // Announce ready to Extension Host
   if (vscode) {

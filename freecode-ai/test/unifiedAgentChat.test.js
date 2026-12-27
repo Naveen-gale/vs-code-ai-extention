@@ -313,6 +313,10 @@ async function test(name, fn) {
     assert.ok(!html.includes('data-tab="agent"'));
     assert.ok(!html.includes('id="view-agent"'));
     assert.ok(!html.includes('id="agent-task-input"'));
+    assert.ok(html.includes('id="laven-splash"'), 'First-load splash overlay must exist');
+    assert.ok(html.includes('class="laven-splash-logo"'), 'First-load splash must render Laven logo SVG');
+    assert.ok(css.includes('@keyframes lavenDraw') && css.includes('.laven-splash.is-hidden'), 'Splash CSS animations must exist');
+    assert.ok(appJs.includes('function dismissSplash'), 'app.js must dismiss splash on init with fallback');
     assert.doesNotThrow(() => new Function(appJs));
   });
 
