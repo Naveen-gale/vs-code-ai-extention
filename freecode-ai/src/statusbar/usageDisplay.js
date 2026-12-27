@@ -99,85 +99,93 @@ class UsageDisplay {
   }
 
   /**
-   * Format a full status bar tooltip including hybrid quota stats.
+   * Render a compact 10-cell Unicode bar graph for VS Code MarkdownString hovers.
+   * @param {number|null} percent
+   * @param {number} [width=10]
+   * @returns {string}
+   */
+  static renderUsageBar(percent, width = 10) {
+    if (percent === null || percent === undefined || !Number.isFinite(percent)) {
+      return '░'.repeat(width);
+    }
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    const filled = Math.round((clamped / 100) * width);
+    return '█'.repeat(filled) + '░'.repeat(width - filled);
+  }
+
+  /**
+   * Format a clean, Copilot-style status bar tooltip with row bar graphs per provider.
    * @param {string|null} activeProvider
    * @param {string|null} activeModel
    * @param {import('../usage/usageTracker').UsageTracker} [usageTracker]
    * @param {boolean} [inlineEnabled=true]
    * @param {import('../quota/smartQuotaManager').SmartQuotaManager} [quotaManager]
+   * @param {Array<{id:string, name?:string, model?:string, isActive?:boolean}>} [configuredProviders]
    * @returns {string} Markdown tooltip string
    */
-  static formatTooltip(activeProvider, activeModel, usageTracker, inlineEnabled = true, quotaManager = null) {
+  static formatTooltip(activeProvider, activeModel, usageTracker, inlineEnabled = true, quotaManager = null, configuredProviders = null) {
     const meta = activeProvider ? PROVIDER_METADATA[activeProvider] : null;
     const providerName = meta ? meta.name : (activeProvider || 'None');
-    const modelName = activeModel || 'None';
-    const inlineStatus = inlineEnabled ? 'Enabled $(check)' : 'Disabled $(x)';
+    const modelName = activeModel || 'Default';
+    const inlineStatus = inlineEnabled ? 'Enabled' : 'Disabled';
 
-    let usageLine = 'Usage: Unavailable';
-    if (activeProvider) {
-      const metrics = UsageDisplay.getProviderMetrics(activeProvider, usageTracker, quotaManager);
-      usageLine = `**API Usage:** ${metrics.statusText} (${metrics.detail})`;
-    }
+    const rows = Array.isArray(configuredProviders) && configuredProviders.length > 0
+      ? configuredProviders
+      : (activeProvider ? [{ id: activeProvider, name: providerName, model: activeModel, isActive: true }] : []);
 
     const lines = [
-      `### Laven AI Assistant`,
-      `**Active Provider:** ${providerName}`,
-      `**Active Model:** \`${modelName}\``,
-      `**Inline Suggestions:** ${inlineStatus}`
+      `### Laven`,
+      activeProvider
+        ? `Active: **${providerName}** · \`${modelName}\``
+        : `No active provider`
     ];
 
-    if (quotaManager) {
-      const d = quotaManager.getDashboardData();
-      const modeLabel = d.mode.charAt(0).toUpperCase() + d.mode.slice(1);
-      lines.push(`**Completion Mode:** \`${modeLabel}\``);
-      lines.push(usageLine);
+    if (rows.length > 0) {
+      lines.push('');
+      lines.push('| Provider | Usage | Status |');
+      lines.push('|:---|:---|---:|');
+      for (const p of rows) {
+        const pMeta = PROVIDER_METADATA[p.id] || { name: p.id };
+        const shortName = (p.name || pMeta.name || p.id)
+          .replace(' (Local)', '')
+          .replace(' Workers AI', '')
+          .replace(' AI', '');
+        const label = p.isActive ? `**${shortName}**` : shortName;
+        const m = UsageDisplay.getProviderMetrics(p.id, usageTracker, quotaManager);
 
-      const performance = d.inlinePerformance;
-      const providerPerformance = performance && performance.providers
-        ? performance.providers[activeProvider]
-        : null;
-      if (providerPerformance) {
-        const timings = providerPerformance.timings || {};
-        const generation = timings.generationMs
-          ? `${timings.generationMs.averageMs} avg / ${timings.generationMs.medianMs} p50 / ${timings.generationMs.p95Ms} p95 ms`
-          : 'n/a';
-        const headers = timings.responseHeadersMs ? `${timings.responseHeadersMs.averageMs} ms` : 'n/a';
-        const total = timings.totalLatencyMs ? `${timings.totalLatencyMs.averageMs} ms` : 'n/a';
-        const context = performance.contextTimings.contextPreparationMs
-          ? `${performance.contextTimings.contextPreparationMs.averageMs} ms`
-          : 'n/a';
-        const debounce = timings.debounceMs ? `${timings.debounceMs.averageMs} ms` : 'n/a';
-        const selection = timings.providerSelectionMs ? `${timings.providerSelectionMs.averageMs} ms` : 'n/a';
-        const setup = timings.providerSetupMs ? `${timings.providerSetupMs.averageMs} ms` : 'n/a';
-        const prompt = timings.promptConstructionMs ? `${timings.promptConstructionMs.averageMs} ms` : 'n/a';
-        const parsing = timings.responseParsingMs ? `${timings.responseParsingMs.averageMs} ms` : 'n/a';
-        lines.push(
-          `**Inline Performance (${activeProvider}):** selection/config ${selection} • setup ${setup} • ` +
-          `prompt ${prompt} • headers ${headers} • parse ${parsing} • generation ${generation} • ` +
-          `total ${total} • context ${context} • debounce ${debounce}`
-        );
-        lines.push(
-          `**Inline Errors:** ${providerPerformance.providerErrors || 0} (${providerPerformance.errorRatePercent || 0}%) • ` +
-          `**Rate limits:** ${providerPerformance.rateLimits || 0} (${providerPerformance.rateLimitPercent || 0}%) • ` +
-          `**Cancellations:** ${performance.cancellations}`
-        );
+        let barCell;
+        let statusCell;
+        if (p.id === PROVIDERS.OLLAMA) {
+          barCell = '`LOCAL`';
+          statusCell = 'Ready';
+        } else if (m.isCoolingDown) {
+          barCell = `\`${UsageDisplay.renderUsageBar(100)}\``;
+          statusCell = m.statusText;
+        } else if (m.loadPercent !== null) {
+          barCell = `\`${UsageDisplay.renderUsageBar(m.loadPercent)}\``;
+          statusCell = `${m.loadPercent}%`;
+        } else {
+          barCell = `\`${UsageDisplay.renderUsageBar(0)}\``;
+          statusCell = '0%';
+        }
+        lines.push(`| ${label} | ${barCell} | ${statusCell} |`);
       }
-
-      if (d.cache) {
-        lines.push(`---`);
-        lines.push(`**Cache Hit Rate:** ${d.cache.hitRatePercent}% (${d.cache.hits} hits / ${d.cache.hits + d.cache.misses} total)`);
-        lines.push(`**Requests Avoided:** ${d.requestsAvoided} • **Tokens Saved:** ~${d.tokensSaved}`);
-        lines.push(`**Completions:** Local: ${d.stats.localCompletions} | Cloud: ${d.stats.cloudCompletions}`);
-        lines.push(`**Accepted:** ${d.stats.acceptedSuggestions} | **Rejected:** ${d.stats.rejectedSuggestions}`);
-      }
-    } else {
-      lines.push(usageLine);
     }
 
-    lines.push(`---`);
-    lines.push(`*Click to switch provider, change completion mode, or adjust settings*`);
+    lines.push('');
+    if (quotaManager) {
+      const d = quotaManager.getDashboardData();
+      const modeLabel = d.mode ? d.mode.charAt(0).toUpperCase() + d.mode.slice(1) : 'Hybrid';
+      const cachePct = d.cache ? d.cache.hitRatePercent : 0;
+      lines.push(`Inline Suggestions: **${inlineStatus}** · Completion Mode: \`${modeLabel}\` · Cache Hit Rate: ${cachePct}%`);
+    } else {
+      lines.push(`Inline Suggestions: **${inlineStatus}**`);
+    }
 
-    return lines.join('\n\n');
+    lines.push('');
+    lines.push('*Click to switch provider or toggle inline suggestions*');
+
+    return lines.join('\n');
   }
 }
 

@@ -1152,7 +1152,7 @@ async function test(name, fn) {
       const appJsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'webview', 'app.js'), 'utf8');
       assert.strictEqual(indexHtml.includes('id="btn-attach-file"'), false, 'Mention file button must be removed');
       assert.strictEqual(indexHtml.includes('id="at-mention-menu"'), true, '@ mention dropdown must be present');
-      assert.ok(indexHtml.toLowerCase().includes('type @ to mention a file'), 'Input placeholder should inform user about @ file mention');
+      assert.ok(indexHtml.toLowerCase().includes('@ to mention a file'), 'Input placeholder should inform user about @ file mention');
       assert.doesNotThrow(() => new Function(appJsSrc), 'app.js must remain syntactically valid');
 
       // ChatProvider getWorkspaceFiles excludes .env and returns workspace files

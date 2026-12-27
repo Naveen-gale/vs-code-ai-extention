@@ -10,6 +10,16 @@
   const emptyState = document.getElementById('empty-state');
   const promptInput = document.getElementById('prompt-input');
   const sendBtn = document.getElementById('btn-send');
+  const composerProviderBtn = document.getElementById('composer-provider-btn');
+  const composerProviderIcon = document.getElementById('composer-provider-icon');
+  const composerProviderLabel = document.getElementById('composer-provider-label');
+  const composerProviderMenu = document.getElementById('composer-provider-menu');
+  const composerProviderList = document.getElementById('composer-provider-list');
+  const btnProviderMenuRefresh = document.getElementById('btn-provider-menu-refresh');
+  const btnMenuAddProvider = document.getElementById('btn-menu-add-provider');
+  const btnMenuViewUsage = document.getElementById('btn-menu-view-usage');
+  const btnUsageBack = document.getElementById('btn-usage-back');
+  const modalProviderIcon = document.getElementById('modal-provider-icon');
   const atMentionMenu = document.getElementById('at-mention-menu');
   const permissionModeBtn = document.getElementById('btn-permission-mode');
   const permissionModeMenu = document.getElementById('permission-mode-menu');
@@ -41,6 +51,7 @@
   const modalMaskedKey = document.getElementById('modal-masked-key');
   const modalApiKeyLink = document.getElementById('modal-api-key-link');
   const modalGroupEndpoint = document.getElementById('modal-group-endpoint');
+  const modalGroupSelectionMode = document.getElementById('modal-group-selection-mode');
   const modalEndpointLabel = document.getElementById('modal-endpoint-label');
   const modalEndpointHint = document.getElementById('modal-endpoint-hint');
   const modalEndpointInput = document.getElementById('modal-endpoint-input');
@@ -99,6 +110,26 @@
   const approvalCommandBox = document.getElementById('approval-command-box');
   const approvalDiffPreview = document.getElementById('approval-diff-preview');
   const approvalBarActions = document.getElementById('approval-bar-actions');
+
+  // DOM Elements - Topbar & History Drawer
+  const btnToggleHistory = document.getElementById('btn-toggle-history');
+  const btnSearchHistory = document.getElementById('btn-search-history');
+  const btnCloseHistory = document.getElementById('btn-close-history');
+  const historyBackdrop = document.getElementById('history-backdrop');
+  const historyDrawer = document.getElementById('view-history');
+  const chatSessionTitle = document.getElementById('chat-session-title');
+  const btnTopbarMore = document.getElementById('btn-topbar-more');
+  const topbarMoreMenu = document.getElementById('topbar-more-menu');
+  const btnTopbarProviders = document.getElementById('btn-topbar-providers');
+  const btnTopbarUsage = document.getElementById('btn-topbar-usage');
+  const btnTopbarClearHistory = document.getElementById('btn-topbar-clear-history');
+
+  // DOM Elements - Post-Completion Changed Files Bar
+  const changedFilesBar = document.getElementById('changed-files-bar');
+  const changedFilesList = document.getElementById('changed-files-list');
+  const btnToggleChangedFiles = document.getElementById('btn-toggle-changed-files');
+  const changedFilesCount = document.getElementById('changed-files-count');
+  const btnDismissChangedFiles = document.getElementById('btn-dismiss-changed-files');
 
   // DOM Elements - History
   const historySessionsList = document.getElementById('history-sessions-list');
@@ -372,7 +403,55 @@
   let cachedChatHistory = [];
   let pendingDeleteSessionId = null;
 
+  function getProviderIconSvg(providerId) {
+    const id = String(providerId || '').toLowerCase();
+    switch (id) {
+      case 'gemini':
+      case 'google':
+      case 'google gemini':
+      case 'google-gemini':
+        return '<svg viewBox="0 0 24 24" width="15" height="15" fill="#7aa2f7" aria-hidden="true"><path d="M12 2.2C12.75 7.45 16.55 11.25 21.8 12C16.55 12.75 12.75 16.55 12 21.8C11.25 16.55 7.45 12.75 2.2 12C7.45 11.25 11.25 7.45 12 2.2Z"/></svg>';
+      case 'groq':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#f97316" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+      case 'openrouter':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.5 8l3.5 8M16.5 8L13 16"/></svg>';
+      case 'ollama':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#e4e4e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 10l3 2-3 2M13 14h3"/></svg>';
+      case 'freellmapi':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h12M12 3l4 4-4 4"/><path d="M20 17H8M12 13l-4 4 4 4"/></svg>';
+      case 'cohere':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="#fb7185" aria-hidden="true"><circle cx="8" cy="9" r="3.5"/><circle cx="16.5" cy="9" r="2.5"/><rect x="5" y="14.5" width="14" height="4" rx="2"/></svg>';
+      case 'cloudflare':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H7a4.5 4.5 0 0 1-.8-8.9A5.5 5.5 0 0 1 17 11a3.5 3.5 0 0 1 .5 8Z"/></svg>';
+      case 'mistral':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="#fb923c" aria-hidden="true"><rect x="3" y="4" width="4" height="4"/><rect x="17" y="4" width="4" height="4"/><rect x="3" y="9" width="8" height="4"/><rect x="13" y="9" width="8" height="4"/><rect x="3" y="14" width="4" height="5"/><rect x="10" y="14" width="4" height="5"/><rect x="17" y="14" width="4" height="5"/></svg>';
+      case 'nvidia':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#84cc16" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+      case 'deepseek':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13c3-6 9-7 14-3 2 1.5 3 2 4 2-1.5 3.5-5 6-10 6-4 0-6.5-2-8-5Z"/><circle cx="14" cy="11" r="1" fill="#38bdf8"/></svg>';
+      case 'huggingface':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#facc15" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.5 2.2 2 3.5 2s2.5-.5 3.5-2"/><circle cx="9.5" cy="10" r="1" fill="#facc15"/><circle cx="14.5" cy="10" r="1" fill="#facc15"/></svg>';
+      case 'openai':
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#f4f4f5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v5M12 16v5M4.2 7.5l4.3 2.5M15.5 14l4.3 2.5M19.8 7.5l-4.3 2.5M8.5 14l-4.3 2.5"/></svg>';
+      default:
+        return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#8e8e93" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>';
+    }
+  }
+
   function updateHeaderPill(provider, model, providerName) {
+    if (composerProviderIcon) {
+      composerProviderIcon.innerHTML = getProviderIconSvg(provider);
+    }
+    if (composerProviderLabel) {
+      composerProviderLabel.textContent = provider
+        ? (model || providerName || provider.toUpperCase())
+        : 'Add Provider';
+    }
+    if (composerProviderBtn) {
+      composerProviderBtn.title = provider
+        ? `${providerName || provider.toUpperCase()} (${model || 'Default'}) — click to change or add provider`
+        : 'No AI provider configured — click to add a provider';
+    }
     if (!activeModelPill) return;
     if (!provider) {
       activeModelPill.classList.add('unconfigured');
@@ -411,30 +490,167 @@
     openai: 'https://platform.openai.com/api-keys'
   };
 
-  // 1. Navigation / Tab Switching
-  function switchTab(tabId) {
-    if (tabId !== 'chat') {
+  // 1. Navigation, Topbar Menu & History Side Drawer
+  let historyDrawerOpen = false;
+  let currentSessionTitle = 'Laven';
+
+  function updateSessionTitle(title) {
+    const clean = String(title || '').replace(/\s+/g, ' ').trim();
+    const display = (!clean || clean === 'New Conversation')
+      ? 'Laven'
+      : (clean.length > 52 ? clean.slice(0, 49) + '...' : clean);
+    currentSessionTitle = display;
+    if (chatSessionTitle) {
+      chatSessionTitle.textContent = display;
+      chatSessionTitle.title = display;
+    }
+  }
+
+  function syncActiveSessionTitle(sessions, fallbackMessages) {
+    const list = Array.isArray(sessions) ? sessions : cachedChatHistory;
+    const active = Array.isArray(list) ? list.find(s => s && s.isActive) : null;
+    if (active && active.title && active.title !== 'New Conversation') {
+      updateSessionTitle(active.title);
+      return;
+    }
+    const msgs = Array.isArray(fallbackMessages) ? fallbackMessages : null;
+    if (msgs && msgs.length > 0) {
+      const firstUser = msgs.find(m => m && m.role === 'user' && m.content);
+      if (firstUser) {
+        updateSessionTitle(firstUser.content);
+        return;
+      }
+    }
+    updateSessionTitle('Laven');
+  }
+
+  function setTopbarMoreOpen(open) {
+    if (!topbarMoreMenu || !btnTopbarMore) return;
+    topbarMoreMenu.style.display = open ? 'flex' : 'none';
+    btnTopbarMore.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
       closeAtMentionMenu();
       setPermissionMenuOpen(false);
+      setProviderMenuOpen(false);
     }
+  }
+
+  function setHistoryDrawerOpen(open, focusSearch = false) {
+    historyDrawerOpen = Boolean(open);
+    if (historyDrawer) {
+      historyDrawer.classList.toggle('open', historyDrawerOpen);
+      historyDrawer.setAttribute('aria-hidden', historyDrawerOpen ? 'false' : 'true');
+    }
+    if (historyBackdrop) {
+      historyBackdrop.classList.toggle('open', historyDrawerOpen);
+      historyBackdrop.setAttribute('aria-hidden', historyDrawerOpen ? 'false' : 'true');
+    }
+    if (btnToggleHistory) {
+      btnToggleHistory.setAttribute('aria-expanded', historyDrawerOpen ? 'true' : 'false');
+    }
+    if (historyDrawerOpen) {
+      closeAtMentionMenu();
+      setPermissionMenuOpen(false);
+      setProviderMenuOpen(false);
+      setTopbarMoreOpen(false);
+      if (vscode) {
+        vscode.postMessage({ command: 'getChatHistory' });
+      }
+      if (focusSearch && historySearchInput) {
+        setTimeout(() => historySearchInput.focus(), 60);
+      }
+    }
+  }
+
+  function switchTab(tabId) {
+    if (tabId === 'settings') {
+      closeAtMentionMenu();
+      setPermissionMenuOpen(false);
+      setProviderMenuOpen(false);
+      setTopbarMoreOpen(false);
+      setHistoryDrawerOpen(false);
+      openManageModal(currentActiveProvider || undefined);
+      return;
+    }
+    if (tabId === 'history') {
+      // Keep Chat active behind the slide-out History side panel
+      tabContents.forEach(content => {
+        if (content.id === 'view-chat') content.classList.add('active');
+        else if (content.id === 'view-dashboard') content.classList.remove('active');
+      });
+      setHistoryDrawerOpen(true, false);
+      return;
+    }
+    if (tabId === 'dashboard') {
+      tabButtons.forEach(btn => btn.classList.remove('active'));
+      tabContents.forEach(content => content.classList.toggle('active', content.id === 'view-dashboard'));
+      closeAtMentionMenu();
+      setPermissionMenuOpen(false);
+      setProviderMenuOpen(false);
+      setTopbarMoreOpen(false);
+      setHistoryDrawerOpen(false);
+      requestDashboardData();
+      return;
+    }
+    setHistoryDrawerOpen(false);
+    setTopbarMoreOpen(false);
     tabButtons.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tabId);
     });
     tabContents.forEach(content => {
       content.classList.toggle('active', content.id === `view-${tabId}`);
     });
+  }
 
-    if (tabId === 'dashboard') {
-      requestDashboardData();
-    } else if (tabId === 'settings') {
-      if (vscode) {
-        vscode.postMessage({ command: 'getProvidersList' });
+  if (btnToggleHistory) {
+    btnToggleHistory.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setHistoryDrawerOpen(!historyDrawerOpen, false);
+    });
+  }
+  if (btnSearchHistory) {
+    btnSearchHistory.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setHistoryDrawerOpen(true, true);
+    });
+  }
+  if (btnCloseHistory) {
+    btnCloseHistory.addEventListener('click', () => setHistoryDrawerOpen(false));
+  }
+  if (historyBackdrop) {
+    historyBackdrop.addEventListener('click', () => setHistoryDrawerOpen(false));
+  }
+  if (btnTopbarMore) {
+    btnTopbarMore.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = topbarMoreMenu && topbarMoreMenu.style.display === 'flex';
+      setTopbarMoreOpen(!isOpen);
+    });
+  }
+  if (btnTopbarProviders) {
+    btnTopbarProviders.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setTopbarMoreOpen(false);
+      openManageModal(currentActiveProvider || undefined);
+    });
+  }
+  if (btnTopbarUsage) {
+    btnTopbarUsage.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setTopbarMoreOpen(false);
+      switchTab('dashboard');
+    });
+  }
+  if (btnTopbarClearHistory) {
+    btnTopbarClearHistory.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setTopbarMoreOpen(false);
+      if (cachedChatHistory.length === 0) {
+        showGlobalAlert('No saved conversations to clear.', 'info');
+        return;
       }
-    } else if (tabId === 'history') {
-      if (vscode) {
-        vscode.postMessage({ command: 'getChatHistory' });
-      }
-    }
+      showHistoryDeleteConfirmation('__ALL__', 'All Conversations');
+    });
   }
 
   tabButtons.forEach(btn => {
@@ -442,11 +658,159 @@
   });
 
   if (activeModelPill) {
-    activeModelPill.addEventListener('click', () => switchTab('settings'));
+    activeModelPill.addEventListener('click', () => openManageModal(currentActiveProvider || undefined));
   }
 
+  function setProviderMenuOpen(open) {
+    if (!composerProviderMenu) return;
+    if (open) {
+      closeAtMentionMenu();
+      setPermissionMenuOpen(false);
+      renderComposerProviderMenu();
+      composerProviderMenu.style.display = 'flex';
+      if (vscode) vscode.postMessage({ command: 'getProvidersList' });
+    } else {
+      composerProviderMenu.style.display = 'none';
+    }
+  }
+
+  function renderComposerProviderMenu() {
+    if (!composerProviderList) return;
+    composerProviderList.innerHTML = '';
+    const configured = (Array.isArray(cachedProvidersList) ? cachedProvidersList : []).filter(p => p && p.isConfigured);
+    if (configured.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'provider-menu-empty';
+      empty.textContent = 'No providers configured yet.';
+      composerProviderList.appendChild(empty);
+      return;
+    }
+    configured.forEach((p) => {
+      const isActive = p.id === currentActiveProvider;
+      const row = document.createElement('div');
+      row.className = `provider-menu-row${isActive ? ' active' : ''}`;
+      row.setAttribute('role', 'menuitem');
+
+      const main = document.createElement('div');
+      main.className = 'provider-menu-row-main';
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'composer-provider-icon';
+      iconWrap.innerHTML = getProviderIconSvg(p.id);
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'provider-menu-row-text';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'provider-menu-row-name';
+      nameEl.textContent = p.name || p.id.toUpperCase();
+      textWrap.appendChild(nameEl);
+      if (p.selectedModel) {
+        const modelEl = document.createElement('span');
+        modelEl.className = 'provider-menu-row-model';
+        modelEl.textContent = p.selectedModel;
+        textWrap.appendChild(modelEl);
+      }
+      main.appendChild(iconWrap);
+      main.appendChild(textWrap);
+
+      const right = document.createElement('div');
+      right.className = 'provider-menu-row-right';
+      if (isActive) {
+        const check = document.createElement('span');
+        check.className = 'provider-menu-check';
+        check.textContent = '✓';
+        right.appendChild(check);
+      }
+      const gearBtn = document.createElement('button');
+      gearBtn.type = 'button';
+      gearBtn.className = 'provider-menu-gear';
+      gearBtn.title = `Configure ${p.name || p.id}`;
+      gearBtn.textContent = '⚙';
+      gearBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setProviderMenuOpen(false);
+        openManageModal(p.id);
+      });
+      right.appendChild(gearBtn);
+
+      row.appendChild(main);
+      row.appendChild(right);
+      row.addEventListener('click', () => {
+        setProviderMenuOpen(false);
+        if (vscode && p.id) {
+          vscode.postMessage({ command: 'switchProvider', provider: p.id });
+        }
+      });
+      composerProviderList.appendChild(row);
+    });
+  }
+
+  if (composerProviderBtn) {
+    composerProviderBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = composerProviderMenu && composerProviderMenu.style.display === 'flex';
+      setProviderMenuOpen(!isOpen);
+    });
+  }
+  if (btnProviderMenuRefresh) {
+    btnProviderMenuRefresh.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (vscode) vscode.postMessage({ command: 'getProvidersList' });
+    });
+  }
+  if (btnMenuAddProvider) {
+    btnMenuAddProvider.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setProviderMenuOpen(false);
+      openManageModal();
+    });
+  }
+  if (btnMenuViewUsage) {
+    btnMenuViewUsage.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setProviderMenuOpen(false);
+      switchTab('dashboard');
+    });
+  }
+  if (btnUsageBack) {
+    btnUsageBack.addEventListener('click', () => switchTab('chat'));
+  }
+  document.addEventListener('click', (e) => {
+    if (
+      composerProviderMenu &&
+      composerProviderMenu.style.display === 'flex' &&
+      !composerProviderMenu.contains(e.target) &&
+      e.target !== composerProviderBtn &&
+      !(composerProviderBtn && composerProviderBtn.contains(e.target))
+    ) {
+      setProviderMenuOpen(false);
+    }
+    if (
+      topbarMoreMenu &&
+      topbarMoreMenu.style.display === 'flex' &&
+      !topbarMoreMenu.contains(e.target) &&
+      e.target !== btnTopbarMore &&
+      !(btnTopbarMore && btnTopbarMore.contains(e.target))
+    ) {
+      setTopbarMoreOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (topbarMoreMenu && topbarMoreMenu.style.display === 'flex') {
+        setTopbarMoreOpen(false);
+      }
+      if (composerProviderMenu && composerProviderMenu.style.display === 'flex') {
+        setProviderMenuOpen(false);
+      }
+      if (historyDrawerOpen) {
+        setHistoryDrawerOpen(false);
+      }
+    }
+  });
+
   if (btnViewHistory) {
-    btnViewHistory.addEventListener('click', () => switchTab('history'));
+    btnViewHistory.addEventListener('click', () => setHistoryDrawerOpen(true, false));
   }
 
   // 2. Chat Logic & Markdown / Code Rendering System
@@ -884,8 +1248,31 @@
     });
   }
 
+  let isTaskRunning = false;
+
+  function setSendStopButtonRunning(running) {
+    isTaskRunning = Boolean(running);
+    if (!sendBtn) return;
+    sendBtn.classList.toggle('is-running', isTaskRunning);
+    sendBtn.disabled = false;
+    sendBtn.title = isTaskRunning ? 'Stop running task' : 'Send message';
+    sendBtn.setAttribute('aria-label', isTaskRunning ? 'Stop running task' : 'Send message');
+  }
+
+  function handleSendOrStop() {
+    if (isTaskRunning) {
+      if (vscode) {
+        vscode.postMessage({ command: 'stopAgentTask' });
+      }
+      clearApprovalPrompt();
+      hideTyping();
+      return;
+    }
+    sendMessage();
+  }
+
   function sendMessage() {
-    if (sendBtn && sendBtn.disabled) return;
+    if (isTaskRunning) return;
     const text = promptInput.value.trim();
     if (!text) return;
 
@@ -905,7 +1292,6 @@
 
     promptInput.value = '';
     promptInput.style.height = 'auto';
-    sendBtn.disabled = true;
     showTyping('Laven is working...', false);
   }
 
@@ -914,15 +1300,16 @@
     const typingTextEl = document.getElementById('typing-text');
     if (typingTextEl) typingTextEl.textContent = label || 'Laven is working...';
     if (btnStopAgent) {
-      btnStopAgent.style.display = (isAgent || cancellable) ? 'inline-block' : 'none';
+      btnStopAgent.style.display = 'none';
     }
+    setSendStopButtonRunning(true);
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
   }
 
   function hideTyping() {
     typingIndicator.classList.remove('active');
     if (btnStopAgent) btnStopAgent.style.display = 'none';
-    sendBtn.disabled = false;
+    setSendStopButtonRunning(false);
   }
 
   if (btnStopAgent) {
@@ -946,9 +1333,79 @@
     }).join('');
   }
 
+  function splitDisplayPath(relPath) {
+    const normalized = String(relPath || '').replace(/\\/g, '/');
+    const idx = normalized.lastIndexOf('/');
+    if (idx === -1) return { name: normalized, dir: '' };
+    const name = normalized.slice(idx + 1);
+    const dir = normalized.slice(0, idx);
+    return { name, dir: dir.length > 28 ? '...' + dir.slice(-25) : dir };
+  }
+
+  function createChangedFileRow(fileInfo, onClick) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'changes-file-row';
+    const { name, dir } = splitDisplayPath(fileInfo.filePath);
+    row.title = `Open diff: ${fileInfo.filePath || ''}`;
+    const added = Number(fileInfo.linesAdded) || 0;
+    const removed = Number(fileInfo.linesRemoved) || 0;
+    const statsHtml = `<span class="changes-file-stats"><span class="stat-add">+${added}</span><span class="stat-del">-${removed}</span></span>`;
+    row.innerHTML = `<span class="changes-file-dot" aria-hidden="true"></span>${statsHtml}<span class="changes-file-name">${escapeHtml(name)}</span>${dir ? `<span class="changes-file-dir">${escapeHtml(dir)}</span>` : ''}`;
+    row.addEventListener('click', onClick);
+    return row;
+  }
+
+  function clearChangedFilesBar() {
+    if (!changedFilesBar) return;
+    changedFilesBar.style.display = 'none';
+    if (changedFilesList) {
+      changedFilesList.innerHTML = '';
+      changedFilesList.classList.remove('open');
+    }
+    if (btnToggleChangedFiles) btnToggleChangedFiles.setAttribute('aria-expanded', 'false');
+    if (changedFilesCount) changedFilesCount.textContent = '0 Files With Changes';
+  }
+
+  function renderChangedFilesBar(taskId, files) {
+    if (!changedFilesBar || !changedFilesList || !changedFilesCount || !Array.isArray(files) || files.length === 0) {
+      clearChangedFilesBar();
+      return;
+    }
+    changedFilesList.innerHTML = '';
+    files.forEach((f) => {
+      const row = createChangedFileRow(f, () => {
+        if (vscode) {
+          vscode.postMessage({
+            command: 'openFileDiff',
+            taskId: taskId || null,
+            filePath: f.filePath
+          });
+        }
+      });
+      changedFilesList.appendChild(row);
+    });
+    const label = `${files.length} File${files.length === 1 ? '' : 's'} With Changes`;
+    changedFilesCount.textContent = label;
+    changedFilesList.classList.remove('open');
+    if (btnToggleChangedFiles) btnToggleChangedFiles.setAttribute('aria-expanded', 'false');
+    changedFilesBar.style.display = 'block';
+  }
+
+  if (btnToggleChangedFiles && changedFilesList) {
+    btnToggleChangedFiles.addEventListener('click', () => {
+      const isOpen = changedFilesList.classList.toggle('open');
+      btnToggleChangedFiles.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    });
+  }
+  if (btnDismissChangedFiles) {
+    btnDismissChangedFiles.addEventListener('click', clearChangedFilesBar);
+  }
+
   function clearApprovalPrompt() {
     if (!chatApprovalBar) return;
     chatApprovalBar.style.display = 'none';
+    chatApprovalBar.classList.remove('terminal-mode');
     if (approvalBarTitle) approvalBarTitle.textContent = '';
     if (approvalSummary) {
       approvalSummary.style.display = 'none';
@@ -976,27 +1433,35 @@
   function renderApprovalPrompt(approval) {
     if (!chatApprovalBar || !approval) return;
     clearApprovalPrompt();
+    clearChangedFilesBar();
 
     chatApprovalBar.style.display = 'flex';
-    if (approvalBarTitle) {
-      approvalBarTitle.textContent = approval.title || 'Laven needs your approval:';
-    }
+    const isTerminal = approval.kind === 'terminal';
+    chatApprovalBar.classList.toggle('terminal-mode', isTerminal);
 
     if (approval.kind === 'file_edit') {
-      if (approvalSummary && approval.summary) {
-        approvalSummary.textContent = approval.summary;
-        approvalSummary.style.display = 'block';
-      }
+      const files = Array.isArray(approval.files) ? approval.files : [];
+      let listExpanded = true;
 
-      if (approvalFilesList && Array.isArray(approval.files) && approval.files.length > 0) {
+      if (approvalBarTitle) approvalBarTitle.textContent = '';
+      if (approvalSummary) approvalSummary.style.display = 'none';
+
+      if (approvalFilesList && files.length > 0) {
         approvalFilesList.innerHTML = '';
-        approval.files.forEach((f) => {
-          const row = document.createElement('div');
-          row.className = 'approval-file-item';
-          const actionText = escapeHtml(f.action || 'modify');
-          const pathText = escapeHtml(f.filePath || '');
-          const reasonText = f.reason ? `<span class="approval-file-reason">— ${escapeHtml(f.reason)}</span>` : '';
-          row.innerHTML = `<span class="approval-file-action">${actionText}</span><span class="approval-file-path">${pathText}</span>${reasonText}`;
+        files.forEach((f) => {
+          const row = createChangedFileRow(f, () => {
+            if (vscode) {
+              vscode.postMessage({
+                command: 'openFileDiff',
+                approvalId: approval.approvalId,
+                taskId: approval.taskId,
+                filePath: f.filePath
+              });
+            } else if (approvalDiffPreview && approval.diffPreview) {
+              const hidden = approvalDiffPreview.style.display === 'none';
+              approvalDiffPreview.style.display = hidden ? 'block' : 'none';
+            }
+          });
           approvalFilesList.appendChild(row);
         });
         approvalFilesList.style.display = 'flex';
@@ -1004,38 +1469,45 @@
 
       if (approvalDiffPreview && approval.diffPreview) {
         approvalDiffPreview.innerHTML = renderDiffHtml(approval.diffPreview);
-        approvalDiffPreview.style.display = 'block';
+        approvalDiffPreview.style.display = 'none';
       }
 
-      const btnReview = document.createElement('button');
-      btnReview.className = 'approval-btn';
-      btnReview.textContent = 'Hide Changes';
-      btnReview.addEventListener('click', () => {
+      const summaryRow = document.createElement('div');
+      summaryRow.className = 'changes-summary-row';
+      summaryRow.style.width = '100%';
+      summaryRow.style.padding = '0';
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'changes-summary-toggle';
+      toggleBtn.setAttribute('aria-expanded', 'true');
+      const count = files.length || Number(approval.fileCount) || 1;
+      toggleBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.2L12.5 5.8v7.7H4z"/><path d="M9 2.5V6h3.5"/></svg><span>${count} File${count === 1 ? '' : 's'} With Changes</span><svg class="changes-chevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 9.5L8 6l3.5 3.5"/></svg>`;
+      toggleBtn.addEventListener('click', () => {
+        listExpanded = !listExpanded;
+        toggleBtn.setAttribute('aria-expanded', listExpanded ? 'true' : 'false');
+        if (approvalFilesList) approvalFilesList.style.display = listExpanded ? 'flex' : 'none';
+      });
+
+      const rightBtns = document.createElement('div');
+      rightBtns.className = 'changes-summary-actions';
+
+      const btnDiffToggle = document.createElement('button');
+      btnDiffToggle.type = 'button';
+      btnDiffToggle.className = 'changes-link-btn';
+      btnDiffToggle.textContent = 'Diff';
+      btnDiffToggle.title = 'Toggle inline diff preview';
+      btnDiffToggle.addEventListener('click', () => {
         if (approvalDiffPreview) {
           const isHidden = approvalDiffPreview.style.display === 'none';
           approvalDiffPreview.style.display = isHidden ? 'block' : 'none';
-          btnReview.textContent = isHidden ? 'Hide Changes' : 'Review Changes';
-        }
-      });
-
-      const btnApprove = document.createElement('button');
-      btnApprove.className = 'approval-btn primary';
-      btnApprove.textContent = 'Approve Changes';
-      btnApprove.addEventListener('click', () => {
-        clearApprovalPrompt();
-        if (vscode) {
-          vscode.postMessage({
-            command: 'agentDecision',
-            approvalId: approval.approvalId,
-            taskId: approval.taskId,
-            decision: 'approve'
-          });
         }
       });
 
       const btnReject = document.createElement('button');
-      btnReject.className = 'approval-btn danger';
-      btnReject.textContent = 'Reject Changes';
+      btnReject.type = 'button';
+      btnReject.className = 'changes-link-btn';
+      btnReject.textContent = 'Reject all';
       btnReject.addEventListener('click', () => {
         clearApprovalPrompt();
         if (vscode) {
@@ -1048,10 +1520,32 @@
         }
       });
 
-      approvalBarActions.appendChild(btnReview);
-      approvalBarActions.appendChild(btnApprove);
-      approvalBarActions.appendChild(btnReject);
+      const btnApprove = document.createElement('button');
+      btnApprove.type = 'button';
+      btnApprove.className = 'changes-accept-btn';
+      btnApprove.textContent = 'Accept all';
+      btnApprove.addEventListener('click', () => {
+        clearApprovalPrompt();
+        if (vscode) {
+          vscode.postMessage({
+            command: 'agentDecision',
+            approvalId: approval.approvalId,
+            taskId: approval.taskId,
+            decision: 'approve'
+          });
+        }
+      });
+
+      if (approval.diffPreview) rightBtns.appendChild(btnDiffToggle);
+      rightBtns.appendChild(btnReject);
+      rightBtns.appendChild(btnApprove);
+      summaryRow.appendChild(toggleBtn);
+      summaryRow.appendChild(rightBtns);
+      approvalBarActions.appendChild(summaryRow);
     } else if (approval.kind === 'terminal') {
+      if (approvalBarTitle) {
+        approvalBarTitle.textContent = approval.title || 'Run command?';
+      }
       if (approvalCommandBox) {
         const cwdLine = approval.workingDirectory ? `cwd: ${approval.workingDirectory}\n` : '';
         approvalCommandBox.textContent = `${cwdLine}${approval.command || ''}`;
@@ -1062,28 +1556,14 @@
           ? approval.warnings.join('; ')
           : '';
         if (approval.isDestructive || approval.isSensitive || warns) {
-          const prefix = (approval.isDestructive || approval.isSensitive) ? '⚠️ High-Risk: ' : 'Risk: ';
+          const prefix = (approval.isDestructive || approval.isSensitive) ? 'High-risk: ' : 'Note: ';
           approvalWarning.textContent = `${prefix}${warns || 'Command requires confirmation.'}`;
           approvalWarning.style.display = 'block';
         }
       }
 
-      const btnAllowOnce = document.createElement('button');
-      btnAllowOnce.className = 'approval-btn primary';
-      btnAllowOnce.textContent = 'Allow Once';
-      btnAllowOnce.addEventListener('click', () => {
-        clearApprovalPrompt();
-        if (vscode) {
-          vscode.postMessage({
-            command: 'agentDecision',
-            approvalId: approval.approvalId,
-            taskId: approval.taskId,
-            decision: 'allow_once'
-          });
-        }
-      });
-
       const btnDeny = document.createElement('button');
+      btnDeny.type = 'button';
       btnDeny.className = 'approval-btn danger';
       btnDeny.textContent = 'Deny';
       btnDeny.addEventListener('click', () => {
@@ -1098,10 +1578,27 @@
         }
       });
 
-      approvalBarActions.appendChild(btnAllowOnce);
+      const btnAllowOnce = document.createElement('button');
+      btnAllowOnce.type = 'button';
+      btnAllowOnce.className = 'approval-btn primary';
+      btnAllowOnce.textContent = 'Allow';
+      btnAllowOnce.addEventListener('click', () => {
+        clearApprovalPrompt();
+        if (vscode) {
+          vscode.postMessage({
+            command: 'agentDecision',
+            approvalId: approval.approvalId,
+            taskId: approval.taskId,
+            decision: 'allow_once'
+          });
+        }
+      });
+
+      approvalBarActions.appendChild(btnDeny);
       if (!approval.isDestructive && !approval.isSensitive) {
         const btnAllowTask = document.createElement('button');
-        btnAllowTask.className = 'approval-btn secondary';
+        btnAllowTask.type = 'button';
+        btnAllowTask.className = 'approval-btn';
         btnAllowTask.textContent = 'Allow Task';
         btnAllowTask.addEventListener('click', () => {
           clearApprovalPrompt();
@@ -1116,11 +1613,11 @@
         });
         approvalBarActions.appendChild(btnAllowTask);
       }
-      approvalBarActions.appendChild(btnDeny);
+      approvalBarActions.appendChild(btnAllowOnce);
     }
   }
 
-  if (sendBtn) sendBtn.addEventListener('click', sendMessage);
+  if (sendBtn) sendBtn.addEventListener('click', handleSendOrStop);
 
   if (promptInput) {
     promptInput.addEventListener('keydown', (e) => {
@@ -1175,6 +1672,10 @@
   if (newChatBtn) {
     newChatBtn.addEventListener('click', () => {
       clearApprovalPrompt();
+      clearChangedFilesBar();
+      setHistoryDrawerOpen(false);
+      setTopbarMoreOpen(false);
+      updateSessionTitle('Laven');
       if (vscode) {
         vscode.postMessage({ command: 'newChat' });
       }
@@ -1184,6 +1685,9 @@
   if (clearChatBtn) {
     clearChatBtn.addEventListener('click', () => {
       clearApprovalPrompt();
+      clearChangedFilesBar();
+      setTopbarMoreOpen(false);
+      updateSessionTitle('Laven');
       if (vscode) {
         vscode.postMessage({ command: 'clearChat' });
       }
@@ -1248,18 +1752,10 @@
     if (filtered.length === 0) {
       historySessionsList.innerHTML = `
         <div class="empty-history-box">
-          <div class="empty-history-icon">💬</div>
-          <h4>${searchTerm ? 'No Matching Conversations' : 'No Chat History Yet'}</h4>
-          <p>${searchTerm ? 'Try a different search term.' : 'When you chat with Laven, your conversations are automatically saved here so you can revisit them anytime.'}</p>
-          ${!searchTerm ? '<button id="btn-empty-start-chat" class="primary-btn btn-sm">+ Start a Chat</button>' : ''}
+          <h4>${searchTerm ? 'No matches' : 'No history yet'}</h4>
+          <p>${searchTerm ? 'Try a different search.' : 'Conversations appear here.'}</p>
         </div>
       `;
-      const btnEmptyStart = document.getElementById('btn-empty-start-chat');
-      if (btnEmptyStart) {
-        btnEmptyStart.addEventListener('click', () => {
-          switchTab('chat');
-        });
-      }
       return;
     }
 
@@ -1269,38 +1765,24 @@
       card.dataset.id = session.id;
 
       const dateText = formatRelativeDate(session.updatedAt || session.createdAt);
-      const msgCount = session.messageCount || 0;
-      const countText = `${msgCount} message${msgCount === 1 ? '' : 's'}`;
-      const modelTag = session.model ? `<span class="history-model-tag">${escapeHtml(session.model)}</span>` : '';
 
       card.innerHTML = `
         <div class="history-card-header">
           <div class="history-card-title-row">
             <span class="history-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</span>
-            ${session.isActive ? '<span class="active-tag">Active</span>' : ''}
           </div>
           <button class="history-delete-btn" title="Delete conversation" data-id="${session.id}">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-              <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/>
-              <path fill-rule="evenodd" d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/>
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M4 4l8 8M12 4l-8 8"/>
             </svg>
           </button>
         </div>
         <div class="history-card-meta">
           <span class="history-date">${dateText}</span>
-          <span class="history-meta-sep">•</span>
-          <span class="history-msg-count">${countText}</span>
-          ${modelTag ? `<span class="history-meta-sep">•</span>${modelTag}` : ''}
-        </div>
-        ${session.preview ? `<div class="history-preview">${escapeHtml(session.preview)}</div>` : ''}
-        <div class="history-card-actions">
-          <button class="history-resume-btn ${session.isActive ? 'secondary-btn' : 'primary-btn'} btn-sm" data-id="${session.id}">
-            ${session.isActive ? 'Continue Current' : 'Open Conversation'}
-          </button>
         </div>
       `;
 
-      // Click card or resume button to open conversation
+      // Click row to open conversation
       card.addEventListener('click', (e) => {
         if (e.target.closest('.history-delete-btn')) return;
         loadConversation(session.id);
@@ -1322,12 +1804,18 @@
   function loadConversation(sessionId) {
     if (!sessionId) return;
     clearApprovalPrompt();
+    clearChangedFilesBar();
+    const matched = cachedChatHistory.find(s => s && s.id === sessionId);
+    if (matched && matched.title) {
+      updateSessionTitle(matched.title);
+    }
     if (vscode) {
       vscode.postMessage({
         command: 'loadSession',
         sessionId: sessionId
       });
     }
+    setHistoryDrawerOpen(false);
     switchTab('chat');
   }
 
@@ -1382,9 +1870,12 @@
   if (btnHistoryNewChat) {
     btnHistoryNewChat.addEventListener('click', () => {
       clearApprovalPrompt();
+      clearChangedFilesBar();
+      updateSessionTitle('Laven');
       if (vscode) {
         vscode.postMessage({ command: 'newChat' });
       }
+      setHistoryDrawerOpen(false);
       switchTab('chat');
     });
   }
@@ -1685,6 +2176,9 @@
     };
 
     modalProviderTitle.textContent = `Configure ${providerInfo.name}`;
+    if (modalProviderIcon) {
+      modalProviderIcon.innerHTML = getProviderIconSvg(providerId);
+    }
     modalStatusAlert.style.display = 'none';
     modalApiKeyInput.value = '';
 
@@ -1694,6 +2188,9 @@
     const isNvidia = providerId === 'nvidia';
     modalGroupKey.style.display = isOllama ? 'none' : 'flex';
     modalGroupEndpoint.style.display = (isOllama || isFreeLLMAPI || isCloudflare || isNvidia) ? 'flex' : 'none';
+    if (modalGroupSelectionMode) {
+      modalGroupSelectionMode.style.display = isFreeLLMAPI ? 'flex' : 'none';
+    }
 
     if (modalEndpointLabel) {
       if (isCloudflare) modalEndpointLabel.textContent = 'Cloudflare Account ID (Optional)';
@@ -2276,6 +2773,9 @@
 
         if (msg.state && Array.isArray(msg.state.chatHistory)) {
           renderChatHistory(msg.state.chatHistory);
+          syncActiveSessionTitle(msg.state.chatHistory, msg.state.messages);
+        } else {
+          syncActiveSessionTitle([], msg.state && msg.state.messages);
         }
 
         if (msg.state && msg.state.terminalPermissionMode) {
@@ -2320,6 +2820,7 @@
 
       case 'chatHistoryUpdated':
         renderChatHistory(msg.history);
+        syncActiveSessionTitle(msg.history);
         break;
 
       case 'sessionLoaded': {
@@ -2337,7 +2838,13 @@
             emptyState.style.display = 'block';
           }
         }
+        if (msg.session && msg.session.title) {
+          updateSessionTitle(msg.session.title);
+        } else {
+          syncActiveSessionTitle(cachedChatHistory, msg.messages);
+        }
         if (!msg.preserveTab) {
+          setHistoryDrawerOpen(false);
           switchTab('chat');
         }
         break;
@@ -2349,6 +2856,7 @@
 
       case 'providersListUpdated':
         renderProvidersCards(msg.providers);
+        renderComposerProviderMenu();
         if (manageModal && manageModal.style.display === 'flex' && modalTargetProvider && Array.isArray(msg.providers)) {
           const cur = msg.providers.find(p => p.id === modalTargetProvider);
           if (cur && modalMaskedKey) {
@@ -2384,10 +2892,16 @@
           hideTyping();
           const streamingBubble = messagesContainer.querySelector('.message-bubble.assistant.streaming');
           if (streamingBubble) streamingBubble.remove();
+        } else if (currentSessionTitle === 'Laven' && msg.message.content) {
+          updateSessionTitle(msg.message.content);
         }
         appendMessage(msg.message);
         break;
       }
+
+      case 'agentFilesChanged':
+        renderChangedFilesBar(msg.taskId, msg.files);
+        break;
 
       case 'messageDelta': {
         let bubble = messagesContainer.querySelector('.message-bubble.assistant.streaming');
@@ -2422,6 +2936,8 @@
       case 'chatCleared':
         hideTyping();
         clearApprovalPrompt();
+        clearChangedFilesBar();
+        updateSessionTitle('Laven');
         messagesContainer.innerHTML = '';
         if (emptyState) {
           messagesContainer.appendChild(emptyState);
