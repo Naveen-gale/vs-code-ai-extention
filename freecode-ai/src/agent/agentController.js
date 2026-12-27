@@ -123,8 +123,38 @@ class AgentController {
     this._pendingApprovalWait = null; // { approvalId, resolve }
     this._contextManagers = new Map();
     this._inflightRoleCalls = new Map();
+    this._pendingFileDiffs = new Map(); // approvalId -> Map(filePath -> { oldContent, newContent, action, linesAdded, linesRemoved })
+    this._appliedFileDiffs = new Map(); // taskId -> Map(filePath -> { filePath, action, oldContent, newContent, linesAdded, linesRemoved })
     this._initialized = false;
     this._activeFailoverProvider = null;
+  }
+
+  /**
+   * Return stored in-memory before/after content for a pending approval or applied task file.
+   * Never persisted to globalState.
+   */
+  getFileDiff(taskId, filePath, approvalId = null) {
+    const key = String(filePath || '').replace(/\\/g, '/');
+    if (!key) return null;
+    if (approvalId && this._pendingFileDiffs.has(approvalId)) {
+      const m = this._pendingFileDiffs.get(approvalId);
+      if (m.has(key)) return m.get(key);
+    }
+    if (taskId && this._appliedFileDiffs.has(taskId)) {
+      const m = this._appliedFileDiffs.get(taskId);
+      if (m.has(key)) return m.get(key);
+    }
+    return null;
+  }
+
+  getAppliedFilesSummary(taskId) {
+    if (!taskId || !this._appliedFileDiffs.has(taskId)) return [];
+    return Array.from(this._appliedFileDiffs.get(taskId).values()).map(f => ({
+      filePath: f.filePath,
+      action: f.action,
+      linesAdded: f.linesAdded || 0,
+      linesRemoved: f.linesRemoved || 0
+    }));
   }
 
   initialize() {
@@ -1067,6 +1097,9 @@ class AgentController {
     }
 
     task.pendingApproval = null;
+    if (pending.approvalId && this._pendingFileDiffs.has(pending.approvalId)) {
+      this._pendingFileDiffs.delete(pending.approvalId);
+    }
     await this.persistence.saveTask(task, true);
     this._emit('approvalCleared', {
       task: this._cloneSafe(task),
@@ -1869,6 +1902,23 @@ class AgentController {
       if (fileCheck.required) {
         task.approvalStatus = 'WAITING';
         const approvalId = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const diffMap = new Map();
+        for (const f of patchSet.files) {
+          const normPath = String(f.filePath || '').replace(/\\/g, '/');
+          diffMap.set(normPath, {
+            filePath: normPath,
+            action: f.action,
+            oldContent: typeof f.oldContent === 'string' ? f.oldContent : '',
+            newContent: typeof f.newContent === 'string' ? f.newContent : '',
+            linesAdded: Number(f.linesAdded) || 0,
+            linesRemoved: Number(f.linesRemoved) || 0
+          });
+        }
+        this._pendingFileDiffs.set(approvalId, diffMap);
+        if (this._pendingFileDiffs.size > 16) {
+          const oldest = this._pendingFileDiffs.keys().next().value;
+          this._pendingFileDiffs.delete(oldest);
+        }
         const { decision } = await this._requestApproval(task, {
           approvalId,
           taskId: task.id,
@@ -1947,6 +1997,29 @@ class AgentController {
       task.executionSummary.filesDeleted.push(...applyResult.filesDeleted);
       if (devData.summary) {
         task.executionSummary.changesSummary.push(devData.summary);
+      }
+
+      // Track applied file diffs in memory for post-completion file-diff viewing (not persisted to globalState)
+      let taskDiffMap = this._appliedFileDiffs.get(task.id);
+      if (!taskDiffMap) {
+        taskDiffMap = new Map();
+        this._appliedFileDiffs.set(task.id, taskDiffMap);
+        if (this._appliedFileDiffs.size > 12) {
+          const oldestTask = this._appliedFileDiffs.keys().next().value;
+          this._appliedFileDiffs.delete(oldestTask);
+        }
+      }
+      for (const f of patchSet.files) {
+        const normPath = String(f.filePath || '').replace(/\\/g, '/');
+        const prev = taskDiffMap.get(normPath);
+        taskDiffMap.set(normPath, {
+          filePath: normPath,
+          action: prev && prev.action === 'create' && f.action === 'modify' ? 'create' : f.action,
+          oldContent: prev ? prev.oldContent : (typeof f.oldContent === 'string' ? f.oldContent : ''),
+          newContent: typeof f.newContent === 'string' ? f.newContent : '',
+          linesAdded: prev ? (prev.linesAdded + (Number(f.linesAdded) || 0)) : (Number(f.linesAdded) || 0),
+          linesRemoved: prev ? (prev.linesRemoved + (Number(f.linesRemoved) || 0)) : (Number(f.linesRemoved) || 0)
+        });
       }
 
       // Verify actual file contents on disk match approved patch contents

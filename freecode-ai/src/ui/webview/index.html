@@ -8,47 +8,110 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Brand Header -->
-  <div class="sidebar-brand-bar">
-    <div class="brand-logo-container">
-      <svg class="freecode-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
-        <path d="M6 7 L2.5 12 L6 17" />
-        <path d="M18 7 L21.5 12 L18 17" />
-        <line x1="14.5" y1="4.5" x2="9.5" y2="19.5" stroke-width="2" />
-        <path d="M15 2 C15 3.5 16 4.5 18 5 C16 5.5 15 6.5 15 8 C15 6.5 14 5.5 12 5 C14 4.5 15 3.5 15 2 Z" fill="currentColor" stroke="none" />
-        <circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none" />
-      </svg>
-      <span class="brand-title">Laven</span>
+  <!-- Single-Row Top Toolbar -->
+  <header class="laven-topbar">
+    <div class="topbar-left">
+      <button id="btn-toggle-history" type="button" class="topbar-icon-btn" data-tab="history" title="Toggle chat history" aria-label="Toggle chat history" aria-controls="view-history" aria-expanded="false">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.6"/>
+          <path d="M5.75 2.5v11"/>
+        </svg>
+      </button>
+      <button id="btn-search-history" type="button" class="topbar-icon-btn" title="Search conversation history" aria-label="Search conversation history">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7.2" cy="7.2" r="4.4"/>
+          <path d="M10.6 10.6L13.6 13.6"/>
+        </svg>
+      </button>
+      <span id="chat-session-title" class="topbar-session-title" title="Laven">Laven</span>
     </div>
-  </div>
+    <div class="topbar-right">
+      <div class="topbar-more-wrap">
+        <button id="btn-topbar-more" type="button" class="topbar-icon-btn" title="More options" aria-label="More options" aria-haspopup="menu" aria-expanded="false">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <circle cx="8" cy="3.5" r="1.2"/>
+            <circle cx="8" cy="8" r="1.2"/>
+            <circle cx="8" cy="12.5" r="1.2"/>
+          </svg>
+        </button>
+        <div id="topbar-more-menu" class="topbar-more-menu" role="menu" aria-label="More options" style="display: none;">
+          <button id="btn-topbar-providers" type="button" class="topbar-menu-item" role="menuitem">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2"/>
+              <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>
+            </svg>
+            <span>Providers &amp; Models</span>
+          </button>
+          <button id="btn-topbar-usage" type="button" class="topbar-menu-item" role="menuitem">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 11.5a5.5 5.5 0 1 1 11 0"/>
+              <path d="M8 10l2.8-3.2"/>
+            </svg>
+            <span>View Usage</span>
+          </button>
+          <div class="topbar-menu-divider"></div>
+          <button id="btn-clear-chat" type="button" class="topbar-menu-item" role="menuitem">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.2h4.8l.6-8.2"/>
+            </svg>
+            <span>Clear Current Chat</span>
+          </button>
+          <button id="btn-topbar-clear-history" type="button" class="topbar-menu-item danger" role="menuitem">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 4.5h11M6.2 4.5V3h3.6v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5M6.8 7v3.6M9.2 7v3.6"/>
+            </svg>
+            <span>Clear All History</span>
+          </button>
+        </div>
+      </div>
+      <button id="btn-new-chat" type="button" class="topbar-icon-btn" title="New conversation" aria-label="New conversation">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <path d="M8 3v10M3 8h10"/>
+        </svg>
+      </button>
+    </div>
+  </header>
 
-  <!-- Navigation Tabs -->
-  <nav class="tab-bar">
-    <button class="tab-btn active" data-tab="chat">Chat</button>
-    <button class="tab-btn" data-tab="history">History <span id="history-badge" class="tab-badge" style="display:none;">0</span></button>
-    <button class="tab-btn" data-tab="settings">Providers</button>
-    <button class="tab-btn" data-tab="dashboard">Usage</button>
-  </nav>
-
-  <!-- Global Notification Banner (visible across all tabs) -->
+  <!-- Global Notification Banner (visible across all views) -->
   <div id="global-provider-alert" class="status-alert" style="display: none; margin: 6px 10px 0;"></div>
 
-  <!-- TAB 1: Unified Chat & Coding Interface -->
-  <section id="view-chat" class="tab-content active">
-    <!-- Chat Header -->
-    <header class="status-bar-header">
-      <div id="active-model-pill" class="model-pill unconfigured" title="No AI provider configured. Click to configure.">
-        <span class="status-dot"></span>
-        <span id="pill-provider">No Provider Configured</span>
-        <span id="pill-separator" style="display: none;">/</span>
-        <span id="pill-model" style="display: none;"></span>
+  <!-- History Slide-Out Drawer Backdrop -->
+  <div id="history-backdrop" class="history-backdrop" aria-hidden="true"></div>
+
+  <!-- History Side Panel (Drawer) -->
+  <aside id="view-history" class="history-drawer" role="dialog" aria-label="Conversation History" aria-hidden="true">
+    <div class="history-drawer-header">
+      <div class="history-drawer-title-group">
+        <h3>History</h3>
+        <span id="history-badge" class="tab-badge" style="display:none;">0</span>
       </div>
-      <div class="header-actions">
-        <button id="btn-view-history" class="icon-btn" title="View saved chat history">History</button>
-        <button id="btn-new-chat" class="icon-btn" title="Start a fresh conversation">New</button>
-        <button id="btn-clear-chat" class="icon-btn" title="Clear current chat">Clear</button>
+      <div class="header-btn-group">
+        <button id="btn-history-new-chat" type="button" class="primary-btn btn-sm">+ New</button>
+        <button id="btn-close-history" type="button" class="topbar-icon-btn" title="Close history" aria-label="Close history">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
       </div>
-    </header>
+    </div>
+
+    <div class="history-search-wrap">
+      <svg class="history-search-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="7.2" cy="7.2" r="4.4"/>
+        <path d="M10.6 10.6L13.6 13.6"/>
+      </svg>
+      <input type="text" id="history-search-input" placeholder="Search conversations..." aria-label="Search conversations" />
+    </div>
+
+    <div id="history-sessions-list" class="history-sessions-list"></div>
+
+    <div class="history-drawer-footer">
+      <button id="btn-clear-all-history" type="button" class="secondary-btn btn-sm history-clear-all-btn" title="Delete all saved conversations">Clear All History</button>
+    </div>
+  </aside>
+
+  <!-- Unified Chat & Coding Interface -->
+  <section id="view-chat" class="tab-content active" data-tab="chat">
 
     <!-- Message History -->
     <div id="messages-container" class="messages-container">
@@ -72,13 +135,33 @@
       </div>
     </div>
 
-    <!-- Subtle Activity Indicator + Stop Control -->
+    <!-- Subtle Activity Indicator (Stop is integrated into Send/Stop button) -->
     <div id="typing-indicator" class="typing-indicator">
       <div class="typing-left">
         <div class="spinner"></div>
         <span id="typing-text">Laven is working...</span>
       </div>
-      <button id="btn-stop-agent" class="stop-agent-btn" style="display: none;" title="Stop running task">Stop</button>
+      <button id="btn-stop-agent" class="stop-agent-btn" style="display: none;" aria-hidden="true" tabindex="-1" title="Stop running task">Stop</button>
+    </div>
+
+    <!-- Post-Completion Collapsible Changed Files Bar -->
+    <div id="changed-files-bar" class="changes-bar" style="display: none;">
+      <div id="changed-files-list" class="changes-files-list"></div>
+      <div class="changes-summary-row">
+        <button id="btn-toggle-changed-files" type="button" class="changes-summary-toggle" aria-expanded="false">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 2.5h5.2L12.5 5.8v7.7H4z"/>
+            <path d="M9 2.5V6h3.5"/>
+          </svg>
+          <span id="changed-files-count">0 Files With Changes</span>
+          <svg class="changes-chevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.5 9.5L8 6l3.5 3.5"/>
+          </svg>
+        </button>
+        <div class="changes-summary-actions">
+          <button id="btn-dismiss-changed-files" type="button" class="changes-link-btn" title="Dismiss summary">Dismiss</button>
+        </div>
+      </div>
     </div>
 
     <!-- Composer-Attached Approval Prompt (Shown only when file/command confirmation is needed) -->
@@ -97,59 +180,87 @@
     <!-- Input Area -->
     <footer class="input-area">
       <div id="at-mention-menu" class="at-mention-menu" role="listbox" aria-label="Mention workspace file" style="display: none;"></div>
-      <div class="input-row">
-        <div class="composer-accessories">
-          <div class="permission-control-wrap">
-            <button id="btn-permission-mode" type="button" class="composer-icon-btn permission-mode-btn" data-mode="manual" title="Terminal Permission: Manual (click to change)" aria-label="Terminal permission mode: Manual" aria-haspopup="menu" aria-expanded="false">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 1.5L13.5 3.8v3.9c0 3.4-2.3 5.9-5.5 6.8C4.8 13.6 2.5 11.1 2.5 7.7V3.8L8 1.5z"/>
-                <path d="M6.2 8.2l1.2 1.2 2.5-2.6"/>
+      <div id="composer-provider-menu" class="composer-provider-menu" role="menu" aria-label="Switch AI Provider" style="display: none;">
+        <div class="provider-menu-header">
+          <span>Model &amp; Provider</span>
+          <button id="btn-provider-menu-refresh" type="button" class="provider-menu-refresh" title="Refresh providers" aria-label="Refresh providers">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/>
+              <path d="M13.5 2.5v3h-3"/>
+            </svg>
+          </button>
+        </div>
+        <div id="composer-provider-list" class="provider-menu-list"></div>
+        <div class="provider-menu-divider"></div>
+        <button id="btn-menu-add-provider" type="button" class="provider-menu-action">
+          <span class="provider-menu-action-left">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M8 3v10M3 8h10"/>
+            </svg>
+            <span>Add / Configure Provider</span>
+          </span>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
+        </button>
+        <button id="btn-menu-view-usage" type="button" class="provider-menu-action">
+          <span class="provider-menu-action-left">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 11.5a5.5 5.5 0 1 1 11 0"/>
+              <path d="M8 10l2.8-3.2"/>
+            </svg>
+            <span>View Usage</span>
+          </span>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
+        </button>
+      </div>
+      <div class="composer-card">
+        <textarea id="prompt-input" rows="2" placeholder="Ask anything, @ to mention a file..."></textarea>
+        <div class="composer-footer-row">
+          <div class="composer-left-controls">
+            <button id="composer-provider-btn" type="button" class="composer-provider-btn" title="Select or configure AI provider &amp; model" aria-label="Select AI provider and model">
+              <span id="composer-provider-icon" class="composer-provider-icon" aria-hidden="true"></span>
+              <span id="composer-provider-label" class="composer-provider-label">Add Provider</span>
+              <svg class="composer-chevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 6.5L8 10l3.5-3.5"/>
               </svg>
             </button>
-            <div id="permission-mode-menu" class="permission-mode-menu" role="menu" aria-label="Terminal Permission Mode" style="display: none;">
-              <button type="button" class="permission-mode-option active" role="menuitemradio" aria-checked="true" data-mode="manual">
-                <span class="perm-opt-title">Manual</span>
-                <span class="perm-opt-desc">Confirm every command</span>
+          </div>
+          <div class="composer-right-controls">
+            <div class="permission-control-wrap">
+              <button id="btn-permission-mode" type="button" class="composer-icon-btn permission-mode-btn" data-mode="manual" title="Terminal Permission: Manual (click to change)" aria-label="Terminal permission mode: Manual" aria-haspopup="menu" aria-expanded="false">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 1.6L13.2 3.8v3.8c0 3.2-2.2 5.7-5.2 6.6C5 13.3 2.8 10.8 2.8 7.6V3.8L8 1.6z"/>
+                  <path d="M8 5.3v3.2"/>
+                  <circle cx="8" cy="10.7" r="0.65" fill="currentColor" stroke="none"/>
+                </svg>
               </button>
-              <button type="button" class="permission-mode-option" role="menuitemradio" aria-checked="false" data-mode="workspace_auto">
-                <span class="perm-opt-title">Workspace Auto</span>
-                <span class="perm-opt-desc">Auto-run safe workspace commands</span>
-              </button>
-              <button type="button" class="permission-mode-option" role="menuitemradio" aria-checked="false" data-mode="full_access">
-                <span class="perm-opt-title">Full Access</span>
-                <span class="perm-opt-desc">Auto-run commands &amp; file edits (deletes/high-risk confirmed)</span>
-              </button>
+              <div id="permission-mode-menu" class="permission-mode-menu" role="menu" aria-label="Terminal Permission Mode" style="display: none;">
+                <button type="button" class="permission-mode-option active" role="menuitemradio" aria-checked="true" data-mode="manual">
+                  <span class="perm-opt-title">Manual</span>
+                  <span class="perm-opt-desc">Confirm commands &amp; file edits</span>
+                </button>
+                <button type="button" class="permission-mode-option" role="menuitemradio" aria-checked="false" data-mode="workspace_auto">
+                  <span class="perm-opt-title">Workspace Auto</span>
+                  <span class="perm-opt-desc">Auto-run safe workspace commands</span>
+                </button>
+                <button type="button" class="permission-mode-option" role="menuitemradio" aria-checked="false" data-mode="full_access">
+                  <span class="perm-opt-title">Full Access</span>
+                  <span class="perm-opt-desc">Auto-run commands &amp; file edits (deletes/high-risk confirmed)</span>
+                </button>
+              </div>
             </div>
+            <button id="btn-send" type="button" class="composer-send-btn" title="Send message" aria-label="Send message">
+              <svg class="send-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 12.2V3.8"/>
+                <path d="M4.6 7.1L8 3.7l3.4 3.4"/>
+              </svg>
+              <svg class="stop-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="10" height="10" fill="currentColor" aria-hidden="true">
+                <rect x="2.5" y="2.5" width="11" height="11" rx="2"/>
+              </svg>
+            </button>
           </div>
         </div>
-        <textarea id="prompt-input" rows="1" placeholder="Ask a question or type @ to mention a file... (Shift+Enter for new line)"></textarea>
-        <button id="btn-send" class="send-btn">Send</button>
       </div>
     </footer>
-  </section>
-
-  <!-- TAB 2: History Interface -->
-  <section id="view-history" class="tab-content">
-    <div class="history-container">
-      <div class="history-header-row">
-        <div>
-          <h3>Chat History</h3>
-          <p class="section-desc">Locally stored conversations.</p>
-        </div>
-        <div class="header-btn-group">
-          <button id="btn-history-new-chat" class="primary-btn btn-sm">+ New Chat</button>
-          <button id="btn-clear-all-history" class="secondary-btn btn-sm" title="Delete all saved conversations">Clear All</button>
-        </div>
-      </div>
-
-      <!-- Quick Search / Filter Bar -->
-      <div class="history-search-bar">
-        <input type="text" id="history-search-input" placeholder="Search conversations..." />
-      </div>
-
-      <!-- Sessions List Container -->
-      <div id="history-sessions-list" class="history-sessions-list"></div>
-    </div>
   </section>
 
   <!-- TAB 3: Multi-Provider Dashboard -->
@@ -168,134 +279,7 @@
       <!-- Persistent Cards Grid -->
       <div id="providers-cards-list" class="providers-cards-list"></div>
 
-      <!-- Provider Manage Modal -->
-      <div id="manage-modal" class="manage-modal" style="display: none;">
-        <div class="manage-modal-content">
-          <div class="manage-modal-header">
-            <h4 id="modal-provider-title">Configure Provider</h4>
-            <button id="btn-close-modal" class="icon-btn" title="Close">✕</button>
-          </div>
-
-          <div id="modal-status-alert" class="status-alert" style="display: none;"></div>
-
-          <!-- Provider Selector in Modal -->
-          <div id="modal-group-provider-select" class="form-group">
-            <label for="modal-provider-dropdown">Provider</label>
-            <select id="modal-provider-dropdown">
-              <option value="freellmapi">FreeLLMAPI (Local Router)</option>
-              <option value="gemini">Google Gemini (Free Tier)</option>
-              <option value="groq">Groq (LPU Inference)</option>
-              <option value="openrouter">OpenRouter (Multi-Model)</option>
-              <option value="ollama">Ollama (Local - No API Key)</option>
-              <option value="cohere">Cohere (Trial Key)</option>
-              <option value="cloudflare">Cloudflare Workers AI</option>
-              <option value="mistral">Mistral AI</option>
-              <option value="nvidia">NVIDIA NIM</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="huggingface">Hugging Face</option>
-              <option value="openai">OpenAI</option>
-            </select>
-          </div>
-
-          <!-- API Key Section -->
-          <div id="modal-group-key" class="form-group">
-            <label for="modal-api-key-input">API Key</label>
-            <input type="password" id="modal-api-key-input" placeholder="Enter API key..." />
-            <div class="form-hint">
-              Saved Key: <strong id="modal-masked-key">Not configured</strong> · 
-              <a id="modal-api-key-link" href="#" target="_blank">Get API Key</a>
-            </div>
-          </div>
-
-          <!-- Ollama / Cloudflare Endpoint Section -->
-          <div id="modal-group-endpoint" class="form-group" style="display: none;">
-            <label id="modal-endpoint-label" for="modal-endpoint-input">Endpoint / Account ID</label>
-            <input type="text" id="modal-endpoint-input" value="http://127.0.0.1:11434" />
-            <div id="modal-endpoint-hint" class="form-hint">Default local server endpoint.</div>
-          </div>
-
-          <div class="action-row">
-            <button id="modal-btn-save-test-conn" class="secondary-btn" title="Save credentials and verify connection">
-              Save and Test Connection
-            </button>
-          </div>
-
-          <div class="modal-divider"></div>
-
-          <!-- Model Selection Section -->
-          <div class="form-group">
-            <div class="label-row">
-              <label for="modal-model-select">Model</label>
-              <button id="modal-btn-refresh-models" class="icon-btn">Refresh List</button>
-            </div>
-            <select id="modal-model-select"></select>
-            <div id="modal-model-desc" class="form-hint"></div>
-          </div>
-
-          <div class="form-group">
-            <label for="modal-selection-mode">Model Selection</label>
-            <select id="modal-selection-mode">
-              <option value="manual">Manual model</option>
-              <option value="auto">Automatic routing</option>
-            </select>
-            <div class="form-hint">Automatic routing uses FreeLLMAPI task strategies and preserves manual selection for pinned models.</div>
-          </div>
-
-          <!-- Failover Priority Order -->
-          <div class="form-group">
-            <label for="modal-priority-select">Failover Priority</label>
-            <select id="modal-priority-select">
-              <option value="1">Priority 1 (Primary)</option>
-              <option value="2">Priority 2 (1st Fallback)</option>
-              <option value="3">Priority 3 (2nd Fallback)</option>
-              <option value="4">Priority 4 (3rd Fallback)</option>
-              <option value="5">Priority 5 (4th Fallback)</option>
-              <option value="6">Priority 6 (5th Fallback)</option>
-              <option value="7">Priority 7 (6th Fallback)</option>
-              <option value="8">Priority 8 (7th Fallback)</option>
-              <option value="9">Priority 9 (8th Fallback)</option>
-              <option value="10">Priority 10 (9th Fallback)</option>
-              <option value="11">Priority 11 (10th Fallback)</option>
-              <option value="12">Priority 12 (Lowest)</option>
-            </select>
-            <div class="form-hint">Used when the active provider hits a rate limit or fails.</div>
-          </div>
-
-          <div class="modal-save-actions">
-            <button id="modal-btn-select-model" class="primary-btn" title="Select and activate this model for chat">
-              Select this Model
-            </button>
-          </div>
-
-          <!-- Hidden compatibility aliases for legacy elements & tests -->
-          <div style="display: none;">
-            <button id="modal-btn-test-conn">Test Connection</button>
-            <button id="modal-btn-save-only">Save Only</button>
-            <button id="modal-btn-save-select-model">Save & Select Model</button>
-            <button id="modal-btn-save-key"></button>
-            <button id="modal-btn-apply-model"></button>
-            <button id="modal-btn-use-now"></button>
-          </div>
-
-          <div class="modal-footer-danger">
-            <button id="modal-btn-remove" class="card-btn remove-icon-btn">Delete Configuration</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Delete Confirmation Modal -->
-      <div id="confirm-modal" class="confirm-modal-overlay" style="display: none;">
-        <div class="confirm-modal-box">
-          <h4 id="confirm-modal-title">Delete Provider Configuration?</h4>
-          <p id="confirm-modal-msg">
-            Are you sure you want to remove the credentials for this provider? Other saved providers will remain untouched.
-          </p>
-          <div class="confirm-actions">
-            <button id="btn-cancel-delete" class="secondary-btn">Cancel</button>
-            <button id="btn-execute-delete" class="danger-btn">Delete</button>
-          </div>
-        </div>
-      </div>
+      <!-- Provider modals live at top-level body so they open centered over Chat -->
 
       <!-- Backward-compatible elements for tests & legacy fallbacks -->
       <div style="display: none;">
@@ -327,18 +311,18 @@
     </div>
   </section>
 
-  <!-- TAB 3: Usage Dashboard -->
+  <!-- Usage View -->
   <section id="view-dashboard" class="tab-content">
     <div class="dashboard-container">
-      <div class="dashboard-header-block">
+      <div class="dashboard-header-row">
         <h3 class="dashboard-main-title">Usage & Performance</h3>
-        <p class="section-desc">Real-time telemetry, token consumption, and rate limits.</p>
+        <button id="btn-usage-back" type="button" class="secondary-btn btn-sm">← Back</button>
       </div>
 
-      <div class="form-group" style="margin-bottom: 8px;">
-        <label for="dashboard-provider-select">View Usage For Provider</label>
+      <div class="form-group">
+        <label for="dashboard-provider-select">Provider</label>
         <select id="dashboard-provider-select">
-          <option value="current">Current Active Provider</option>
+          <option value="current">Active Provider</option>
           <option value="freellmapi">FreeLLMAPI</option>
           <option value="gemini">Google Gemini</option>
           <option value="groq">Groq</option>
@@ -355,16 +339,16 @@
       </div>
 
       <div class="stats-grid">
-        <div class="stat-card full-width health-card">
-          <div class="stat-title">Health & Cooldown Status</div>
+        <div class="stat-card full-width">
+          <div class="stat-title">Status</div>
           <div class="health-row">
-            <div id="dash-cooldown" class="cooldown-badge normal">● Ready / Normal</div>
+            <div id="dash-cooldown" class="cooldown-badge normal">Ready</div>
             <div id="dash-last-req" class="stat-sub">Last request: Never</div>
           </div>
         </div>
 
         <div class="stat-card">
-          <div class="stat-title">Total Requests</div>
+          <div class="stat-title">Requests</div>
           <div id="dash-total-reqs" class="stat-value">0</div>
           <div id="dash-success-rate" class="stat-sub">100% success</div>
         </div>
@@ -372,63 +356,176 @@
         <div class="stat-card">
           <div class="stat-title">Rate Limits</div>
           <div id="dash-rate-limits" class="stat-value">0</div>
-          <div id="dash-failed-reqs" class="stat-sub">0 failed requests</div>
+          <div id="dash-failed-reqs" class="stat-sub">0 failed</div>
         </div>
 
-        <div class="stat-card full-width tokens-card">
-          <div class="stat-title">Token Consumption</div>
+        <div class="stat-card full-width">
+          <div class="stat-title">Tokens</div>
           <div id="dash-total-tokens" class="stat-value tokens-value">0</div>
           <div class="tokens-split-row">
             <span class="token-chip prompt">Prompt: <strong id="dash-prompt-tokens">0</strong></span>
             <span class="token-chip completion">Completion: <strong id="dash-comp-tokens">0</strong></span>
           </div>
-          <div id="dash-token-type" class="stat-sub token-hint" style="margin-top: 8px;">
-            Estimated usage based on char ratio (provider reports exact tokens when supported).
-          </div>
+          <div id="dash-token-type" class="stat-sub token-hint">Estimated when provider omits exact counts.</div>
         </div>
 
-        <!-- Live Rate Limit Guard & Velocity Card -->
-        <div class="stat-card full-width velocity-card">
-          <div class="stat-title">API Limit Guard & Live Velocity</div>
-          <div class="health-row" style="margin: 4px 0;">
+        <div class="stat-card full-width">
+          <div class="stat-title">Rate Window</div>
+          <div class="health-row">
             <div id="dash-velocity-status" class="cooldown-badge normal">Optimal (100% Headroom)</div>
             <div id="dash-velocity-desc" class="stat-sub">Standard Tier</div>
           </div>
-          <div class="tokens-split-row" style="margin-top: 8px;">
-            <span class="token-chip" style="background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.3); color: #38bdf8;">
-              RPM: <strong id="dash-rpm">0</strong> / <span id="dash-max-rpm">30</span>
-            </span>
-            <span class="token-chip" style="background: rgba(168, 85, 247, 0.1); border-color: rgba(168, 85, 247, 0.3); color: #c084fc;">
-              TPM: <strong id="dash-tpm">0</strong> / <span id="dash-max-tpm">6,000</span>
-            </span>
-          </div>
-          <div class="stat-sub token-hint" style="margin-top: 8px;">
-            Sliding 60-second window. Automatically paces requests to prevent HTTP 429 rate limits.
+          <div class="tokens-split-row">
+            <span class="token-chip">RPM: <strong id="dash-rpm">0</strong> / <span id="dash-max-rpm">30</span></span>
+            <span class="token-chip">TPM: <strong id="dash-tpm">0</strong> / <span id="dash-max-tpm">6,000</span></span>
           </div>
         </div>
 
-        <!-- Token Efficiency & Quota Savings Card -->
-        <div class="stat-card full-width savings-card">
-          <div class="stat-title">Token Efficiency & Savings</div>
-          <div style="display: flex; align-items: baseline; gap: 10px; margin: 4px 0;">
-            <div id="dash-tokens-saved" class="stat-value" style="color: #4ade80;">0</div>
-            <span id="dash-savings-badge" class="token-chip" style="background: rgba(74, 222, 128, 0.1); border-color: rgba(74, 222, 128, 0.3); color: #4ade80; font-size: 11px;">
-              0% tokens saved
-            </span>
-          </div>
-          <div class="stat-sub token-hint" style="margin-top: 8px;">
-            Tokens saved via intelligent prompt compaction & concise formatting while ensuring accurate results.
+        <div class="stat-card full-width">
+          <div class="stat-title">Saved Tokens</div>
+          <div class="savings-row">
+            <div id="dash-tokens-saved" class="stat-value">0</div>
+            <span id="dash-savings-badge" class="token-chip">0% saved</span>
           </div>
         </div>
       </div>
 
-      <div class="action-row" style="margin-top: 14px;">
-        <button id="btn-refresh-dashboard" class="secondary-btn">Refresh Stats</button>
-        <button id="btn-reset-rate-limits" class="secondary-btn" style="color: var(--vscode-charts-orange, #e5a50a);" title="Clear rate limit cooldown timers">Reset Rate Limits</button>
-        <button id="btn-reset-usage" class="secondary-btn reset-btn" style="color: var(--vscode-errorForeground);">Reset Stats</button>
+      <div class="action-row usage-actions-row">
+        <button id="btn-refresh-dashboard" class="secondary-btn">Refresh</button>
+        <button id="btn-reset-rate-limits" class="secondary-btn" title="Clear rate limit cooldown timers">Reset Limits</button>
+        <button id="btn-reset-usage" class="secondary-btn reset-btn">Reset Stats</button>
       </div>
     </div>
   </section>
+  <!-- Centered Provider Manage Modal (top-level so it overlays Chat) -->
+  <div id="manage-modal" class="manage-modal" style="display: none;">
+    <div class="manage-modal-content">
+      <div class="manage-modal-header">
+        <div class="modal-title-with-icon">
+          <span id="modal-provider-icon" class="composer-provider-icon" aria-hidden="true"></span>
+          <h4 id="modal-provider-title">Configure Provider</h4>
+        </div>
+        <button id="btn-close-modal" class="topbar-icon-btn" title="Close" aria-label="Close">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="modal-status-alert" class="status-alert" style="display: none;"></div>
+
+      <div id="modal-group-provider-select" class="form-group">
+        <label for="modal-provider-dropdown">Provider</label>
+        <select id="modal-provider-dropdown">
+          <option value="freellmapi">FreeLLMAPI</option>
+          <option value="gemini">Google Gemini</option>
+          <option value="groq">Groq</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="ollama">Ollama</option>
+          <option value="cohere">Cohere</option>
+          <option value="cloudflare">Cloudflare Workers AI</option>
+          <option value="mistral">Mistral AI</option>
+          <option value="nvidia">NVIDIA NIM</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="huggingface">Hugging Face</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </div>
+
+      <div id="modal-group-key" class="form-group">
+        <label for="modal-api-key-input">API Key</label>
+        <input type="password" id="modal-api-key-input" placeholder="Paste API key..." />
+        <div class="form-hint">
+          Saved: <strong id="modal-masked-key">Not configured</strong> ·
+          <a id="modal-api-key-link" href="#" target="_blank">Get key</a>
+        </div>
+      </div>
+
+      <div id="modal-group-endpoint" class="form-group" style="display: none;">
+        <label id="modal-endpoint-label" for="modal-endpoint-input">Endpoint</label>
+        <input type="text" id="modal-endpoint-input" value="http://127.0.0.1:11434" />
+        <div id="modal-endpoint-hint" class="form-hint">Local server endpoint.</div>
+      </div>
+
+      <div class="action-row">
+        <button id="modal-btn-save-test-conn" class="secondary-btn" title="Save credentials and verify connection">
+          Save and Test Connection
+        </button>
+      </div>
+
+      <div class="modal-divider"></div>
+
+      <div class="form-group">
+        <div class="label-row">
+          <label for="modal-model-select">Model</label>
+          <button id="modal-btn-refresh-models" class="modal-link-btn">Refresh</button>
+        </div>
+        <select id="modal-model-select"></select>
+        <div id="modal-model-desc" class="form-hint"></div>
+      </div>
+
+      <div id="modal-group-selection-mode" class="form-group" style="display: none;">
+        <label for="modal-selection-mode">Routing</label>
+        <select id="modal-selection-mode">
+          <option value="manual">Manual model</option>
+          <option value="auto">Automatic routing</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="modal-priority-select">Priority</label>
+        <select id="modal-priority-select">
+          <option value="1">Priority 1 (Primary)</option>
+          <option value="2">Priority 2</option>
+          <option value="3">Priority 3</option>
+          <option value="4">Priority 4</option>
+          <option value="5">Priority 5</option>
+          <option value="6">Priority 6</option>
+          <option value="7">Priority 7</option>
+          <option value="8">Priority 8</option>
+          <option value="9">Priority 9</option>
+          <option value="10">Priority 10</option>
+          <option value="11">Priority 11</option>
+          <option value="12">Priority 12 (Lowest)</option>
+        </select>
+      </div>
+
+      <div class="modal-save-actions">
+        <button id="modal-btn-select-model" class="primary-btn" title="Select and activate this model for chat">
+          Select this Model
+        </button>
+      </div>
+
+      <!-- Hidden compatibility aliases for legacy elements & tests -->
+      <div style="display: none;">
+        <button id="modal-btn-test-conn">Test Connection</button>
+        <button id="modal-btn-save-only">Save Only</button>
+        <button id="modal-btn-save-select-model">Save & Select Model</button>
+        <button id="modal-btn-save-key"></button>
+        <button id="modal-btn-apply-model"></button>
+        <button id="modal-btn-use-now"></button>
+      </div>
+
+      <div class="modal-footer-danger">
+        <button id="modal-btn-remove" class="card-btn remove-icon-btn">Delete Configuration</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="confirm-modal" class="confirm-modal-overlay" style="display: none;">
+    <div class="confirm-modal-box">
+      <h4 id="confirm-modal-title">Delete Provider Configuration?</h4>
+      <p id="confirm-modal-msg">
+        Are you sure you want to remove the credentials for this provider? Other saved providers will remain untouched.
+      </p>
+      <div class="confirm-actions">
+        <button id="btn-cancel-delete" class="secondary-btn">Cancel</button>
+        <button id="btn-execute-delete" class="danger-btn">Delete</button>
+      </div>
+    </div>
+  </div>
+
   <!-- History Delete Confirmation Modal -->
   <div id="history-confirm-modal" class="confirm-modal-overlay" style="display: none;">
     <div class="confirm-modal-box">
@@ -440,17 +537,6 @@
       </div>
     </div>
   </div>
-
-  <footer class="footer">
-    <svg class="freecode-footer-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8">
-      <path d="M6 7 L2.5 12 L6 17" />
-      <path d="M18 7 L21.5 12 L18 17" />
-      <line x1="14.5" y1="4.5" x2="9.5" y2="19.5" stroke-width="2" />
-      <path d="M15 2 C15 3.5 16 4.5 18 5 C16 5.5 15 6.5 15 8 C15 6.5 14 5.5 12 5 C14 4.5 15 3.5 15 2 Z" fill="currentColor" stroke="none" />
-      <circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none" />
-    </svg>
-    <p>Developed By Naveen</p>
-  </footer>
 
   <script src="app.js"></script>
 </body>

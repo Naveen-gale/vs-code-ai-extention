@@ -1055,7 +1055,14 @@ class MockMemento {
     const unconfigured = UsageDisplay.getProviderMetrics(null, h.usageTracker);
     assert.strictEqual(unconfigured.statusText, 'Not configured');
 
-    const tooltip = UsageDisplay.formatTooltip(PROVIDERS.OLLAMA, 'qwen', h.usageTracker, true, h.quotaManager);
+    const tooltip = UsageDisplay.formatTooltip(PROVIDERS.OLLAMA, 'qwen', h.usageTracker, true, h.quotaManager, [
+      { id: PROVIDERS.GEMINI, name: 'Google Gemini', model: 'gemini-2.5-flash', isActive: false },
+      { id: PROVIDERS.OLLAMA, name: 'Ollama', model: 'qwen', isActive: true }
+    ]);
+    assert.ok(tooltip.includes('| Provider | Usage | Status |'), 'Tooltip must render row graph table');
+    assert.ok(tooltip.includes('Google Gemini'), 'Tooltip must include all configured providers');
+    assert.ok(tooltip.includes('`LOCAL`'), 'Ollama row must show LOCAL');
+    assert.ok(tooltip.includes('░') || tooltip.includes('█'), 'Cloud provider row must render bar graph');
     assert.ok(tooltip.includes('Completion Mode:'));
     assert.ok(tooltip.includes('Cache Hit Rate:'));
   });

@@ -92,12 +92,13 @@ class MockMemento {
   const cssContent = fs.readFileSync(cssPath, 'utf8');
   const appJsContent = fs.readFileSync(appJsPath, 'utf8');
 
-  // TEST 1: Header markup has no hardcoded default provider/model
-  await test('TEST 1: index.html header pill does not hardcode Gemini / 1.5 Flash', () => {
+  // TEST 1: Composer provider selector has no hardcoded default provider/model
+  await test('TEST 1: index.html composer provider selector does not hardcode Gemini / 1.5 Flash', () => {
     assert.ok(!htmlContent.includes('<span id="pill-provider">Gemini</span>'), 'Should not hardcode Gemini in initial markup');
     assert.ok(!htmlContent.includes('<span id="pill-model">1.5 Flash</span>'), 'Should not hardcode 1.5 Flash in initial markup');
-    assert.ok(htmlContent.includes('id="active-model-pill"'), 'Must have #active-model-pill');
-    assert.ok(htmlContent.includes('No Provider Configured'), 'Must default to No Provider Configured');
+    assert.ok(htmlContent.includes('id="composer-provider-btn"'), 'Must have #composer-provider-btn');
+    assert.ok(htmlContent.includes('id="composer-provider-label"'), 'Must have #composer-provider-label');
+    assert.ok(htmlContent.includes('Add Provider'), 'Must default to Add Provider when unconfigured');
   });
 
   // TEST 2: Provider modal contains Save and Test Connection and Select this Model buttons

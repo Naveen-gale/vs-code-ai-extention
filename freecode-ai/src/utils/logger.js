@@ -5,7 +5,7 @@ class Logger {
 
   static init() {
     if (!Logger.outputChannel) {
-      Logger.outputChannel = vscode.window.createOutputChannel('FreeCode AI');
+      Logger.outputChannel = vscode.window.createOutputChannel('Laven');
     }
   }
 
