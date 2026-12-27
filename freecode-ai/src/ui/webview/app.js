@@ -1107,21 +1107,7 @@
       rawArea.value = contentText;
       bubble.appendChild(rawArea);
 
-      // Assistant Header Bar
-      const senderBar = document.createElement('div');
-      senderBar.className = 'message-sender-bar';
-      senderBar.innerHTML = `
-        <div class="assistant-identity">
-          <svg class="assistant-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
-          </svg>
-          <span class="assistant-name">Laven</span>
-        </div>
-        <span class="active-model-tag">${currentActiveModel || 'AI'}</span>
-      `;
-      bubble.appendChild(senderBar);
-
-      // Assistant Content
+      // Assistant Content (no model badge or noisy header chrome)
       const body = document.createElement('div');
       body.className = 'message-text assistant-text md-content';
       if (msg.error || isMissing) {
@@ -1132,25 +1118,19 @@
       }
       bubble.appendChild(body);
 
-      // Assistant Footer Bar (Tokens + Copy Entire Response)
+      // Minimal Assistant Footer (Copy + optional Save Report; no token/model clutter)
       const footerBar = document.createElement('div');
       footerBar.className = 'message-footer';
-      let tokenText = '';
-      if (msg.usage && !msg.error) {
-        const isEst = msg.usage.isEstimated ? 'est.' : 'rep.';
-        tokenText = `⚡ ${msg.usage.totalTokens} tokens (${isEst})`;
-      }
       footerBar.innerHTML = `
         <div class="footer-left">
-          ${tokenText ? `<span class="token-pill">${tokenText}</span>` : ''}
           ${(msg.agentTaskId && msg.hasWorkspace) ? `<button class="btn-save-report" data-task-id="${escapeHtml(msg.agentTaskId)}" title="Save report to .laven/agent-reports/">Save Report</button>` : ''}
         </div>
-        <button class="btn-copy-response" title="Copy entire response">
+        <button class="btn-copy-response" title="Copy response">
           <svg class="action-icon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
             <path d="M4 4v9a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V4H4zm1-1h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>
             <path d="M2 1h7a1 1 0 0 1 1 1v1H9V2H2v8h1v1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/>
           </svg>
-          <span class="copy-resp-text">Copy Response</span>
+          <span class="copy-resp-text">Copy</span>
         </button>
       `;
       bubble.appendChild(footerBar);
@@ -2910,16 +2890,6 @@
           bubble.className = 'message-bubble assistant streaming';
           bubble.innerHTML = `
             <textarea class="raw-message-content" style="display:none;"></textarea>
-            <div class="message-sender-bar">
-              <div class="assistant-identity">
-                <svg class="assistant-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
-                </svg>
-                <span class="assistant-name">Laven</span>
-                <span class="streaming-dot"></span>
-              </div>
-              <span class="active-model-tag">${escapeHtml(currentActiveModel || 'AI')}</span>
-            </div>
             <div class="message-text assistant-text md-content"></div>
           `;
           messagesContainer.appendChild(bubble);
