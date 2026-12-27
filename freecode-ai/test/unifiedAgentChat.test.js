@@ -253,15 +253,49 @@ async function test(name, fn) {
 
 (async () => {
   // 1. UI Tab structure & zero Agent dashboard duplication
-  await test('TEST 1: Unified UI keeps Chat, History, Providers, Usage only and removes separate Agent tab', () => {
+  await test('TEST 1: Unified UI keeps Chat and History tabs only, opens Providers modal from composer, and has no separate Agent tab', () => {
     const projectRoot = path.resolve(__dirname, '..');
     const html = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/style.css'), 'utf8');
     const appJs = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/app.js'), 'utf8');
 
     assert.ok(html.includes('data-tab="chat"'));
     assert.ok(html.includes('data-tab="history"'));
-    assert.ok(html.includes('data-tab="settings"'));
-    assert.ok(html.includes('data-tab="dashboard"'));
+    assert.ok(!html.includes('data-tab="settings"'));
+    assert.ok(!html.includes('data-tab="dashboard"'));
+    assert.ok(html.includes('class="laven-topbar"'), 'New single-row top toolbar must be present');
+    assert.ok(html.includes('id="btn-toggle-history"'), 'History drawer toggle button must be present');
+    assert.ok(html.includes('id="btn-search-history"'), 'History search button must be present');
+    assert.ok(html.includes('id="chat-session-title"'), 'Active conversation title must be present');
+    assert.ok(html.includes('id="btn-topbar-more"'), 'Topbar more menu button must be present');
+    assert.ok(html.includes('id="btn-new-chat"'), 'New conversation button must be present');
+    assert.ok(html.includes('class="history-drawer"'), 'Slide-out history drawer must be present');
+    assert.ok(html.includes('id="history-search-input"'), 'History search input must be inside drawer');
+    assert.ok(!/provide feedback|btn-feedback/i.test(html), 'Provide Feedback must NOT be present');
+    assert.ok(!html.includes('class="tab-bar"'), 'Legacy multi-row tab bar must be removed');
+    assert.ok(!html.includes('class="sidebar-brand-bar"'), 'Legacy brand header bar must be removed');
+    assert.ok(!html.includes('class="status-bar-header"'), 'Legacy status bar header must be removed');
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+    assert.strictEqual(pkg.displayName, 'Laven', 'Extension displayName must be Laven');
+    assert.strictEqual(pkg.contributes.viewsContainers.activitybar[0].title, 'Laven', 'Activity bar title must be Laven');
+    assert.strictEqual(pkg.contributes.views.freecodeAI[0].name, 'Laven', 'Sidebar view name must be Laven');
+    assert.ok(pkg.contributes.commands.every(c => !/FreeCode AI/i.test(c.title)), 'All command titles must use Laven branding');
+    assert.ok(html.includes('id="changed-files-bar"'), 'Post-completion changed-files bar must be present');
+    assert.ok(!/Developed By Naveen/i.test(html), 'Footer branding clutter must be removed');
+    assert.ok(css.includes('var(--danger-solid)'), 'Stop icon must use red danger-solid token');
+    assert.ok(/\.composer-send-btn\s+\.stop-icon\s*\{[^}]*fill:\s*var\(--danger-solid\)/i.test(css), 'Stop icon square must render red on neutral circle');
+    assert.ok(!css.includes('.send-btn {'), 'Legacy .send-btn override must not collide with .composer-send-btn');
+    assert.ok(/\.composer-icon-btn\s*\{[^}]*border:\s*none/i.test(css), 'Permission icon button must be borderless');
+    assert.ok(appJs.includes('openFileDiff'), 'app.js must dispatch openFileDiff when clicking changed files');
+    assert.ok(appJs.includes('agentFilesChanged'), 'app.js must handle agentFilesChanged');
+    assert.ok(!appJs.includes('url(#laven-gem-grad)'), 'Gemini SVG must not use duplicate/hidden-DOM <defs> gradient ID');
+    assert.ok(!/#38bdf8|#c084fc|#4ade80/i.test(html), 'Usage view must not use neon inline badge colors');
+    assert.ok(html.includes('id="modal-group-selection-mode"'), 'FreeLLMAPI routing group must toggle cleanly');
+    assert.ok(html.includes('id="composer-provider-btn"'));
+    assert.ok(html.includes('id="manage-modal"'));
+    assert.ok(!html.includes('id="btn-attach-file"'));
+    assert.ok(!/voice|microphone|btn-mic/i.test(html));
+    assert.ok(html.indexOf('id="manage-modal"') > html.indexOf('id="view-dashboard"'), 'manage-modal must live at top-level outside hidden view-settings');
     assert.ok(!html.includes('data-tab="agent"'));
     assert.ok(!html.includes('id="view-agent"'));
     assert.ok(!html.includes('id="agent-task-input"'));

@@ -187,19 +187,22 @@ async function test(name, fn) {
     const css = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/style.css'), 'utf8');
     const appJs = fs.readFileSync(path.join(projectRoot, 'src/ui/webview/app.js'), 'utf8');
 
-    // Only the 4 existing tabs exist: Chat, History, Providers, Usage
+    // Simplified final nav bar: Chat and History only; Providers & Usage tabs removed from top bar
     assert.ok(html.includes('data-tab="chat"'), 'Chat tab must remain present');
     assert.ok(html.includes('data-tab="history"'), 'History tab must remain present');
-    assert.ok(html.includes('data-tab="settings"'), 'Providers tab must remain present');
-    assert.ok(html.includes('data-tab="dashboard"'), 'Usage tab must remain present');
+    assert.ok(!html.includes('data-tab="settings"'), 'Providers tab must be removed from top nav');
+    assert.ok(!html.includes('data-tab="dashboard"'), 'Usage tab must be removed from top nav');
     assert.ok(!html.includes('data-tab="agent"'), 'Separate Agent tab must NOT exist');
     assert.ok(!html.includes('id="view-agent"'), 'Separate Agent view must NOT exist');
 
-    // Unified Chat composer stop & approval controls present
+    // Unified Chat composer controls present (provider selector pill + combined Send/Stop button, no attach/voice)
     const requiredIds = [
       'id="prompt-input"',
       'id="btn-send"',
       'id="btn-stop-agent"',
+      'id="composer-provider-btn"',
+      'id="composer-provider-icon"',
+      'id="manage-modal"',
       'id="chat-approval-bar"',
       'id="approval-diff-preview"',
       'id="approval-command-box"',

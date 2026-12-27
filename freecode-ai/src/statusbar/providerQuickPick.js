@@ -51,99 +51,61 @@ class ProviderQuickPick {
 
     const items = [];
 
-    // 1. Configured Providers Section
+    // 1. Configured Providers (single clean row each)
     if (configuredList.length > 0) {
       for (const pid of configuredList) {
         const meta = PROVIDER_METADATA[pid] || { name: pid };
         const cfg = await this.providerManager.getProviderConfiguration(pid);
         const isActive = pid === activeProvider;
         const metrics = UsageDisplay.getProviderMetrics(pid, this.usageTracker, this.quotaManager);
-
-        const checkIcon = isActive ? '$(check) ' : '$(circle-outline) ';
-        const activeLabel = isActive ? ' (Active)' : '';
+        const shortName = meta.name.replace(' (Local)', '').replace(' Workers AI', '').replace(' AI', '');
+        const statusShort = pid === PROVIDERS.OLLAMA
+          ? 'Local'
+          : (metrics.isCoolingDown ? metrics.statusText : (metrics.loadPercent !== null ? `${metrics.loadPercent}%` : 'Ready'));
 
         items.push({
-          label: `${checkIcon}${meta.name}${activeLabel}`,
-          description: `Model: ${cfg.model || 'Default'} • Priority #${cfg.priority || 99}`,
-          detail: `API Usage: ${metrics.statusText} • ${metrics.detail}`,
+          label: `${isActive ? '$(check) ' : ''}${shortName}`,
+          description: `${statusShort}${cfg && cfg.model ? ` · ${cfg.model}` : ''}`,
           action: 'selectProvider',
           providerId: pid,
-          model: cfg.model
+          model: cfg ? cfg.model : null
         });
       }
     } else {
       items.push({
-        label: '$(info) No Configured Providers Found',
-        description: 'Click below to set up an API key or local Ollama',
-        detail: 'Configure a provider to enable AI chat and inline suggestions',
+        label: '$(plus) Add Provider',
+        description: 'Set up an API key or Ollama',
         action: 'configureProvider'
       });
     }
 
-    // 2. Separator: Modes & Controls
+    // 2. Simple Controls
     const separatorKind = vscode.QuickPickItemKind ? vscode.QuickPickItemKind.Separator : undefined;
     if (separatorKind !== undefined) {
-      items.push({
-        label: 'Completion Mode & Controls',
-        kind: separatorKind
-      });
+      items.push({ label: 'Controls', kind: separatorKind });
     }
 
-    // 3. Mode Switcher
-    const modeLabels = {
-      hybrid: 'Hybrid (Local Ollama first + Cloud fallback)',
-      local: 'Local Only (Ollama offline inference)',
-      cloud: 'Cloud Only (Skip local Ollama)'
-    };
-
+    const modeName = currentMode.charAt(0).toUpperCase() + currentMode.slice(1);
     items.push({
-      label: `$(sync) Completion Strategy: ${currentMode.toUpperCase()}`,
-      description: modeLabels[currentMode] || currentMode,
-      detail: 'Click to switch between Hybrid, Local-Only, or Cloud-Only',
-      action: 'switchMode'
-    });
-
-    items.push({
-      label: `$(sparkle) Inline Code Suggestions: ${inlineEnabled ? 'ON' : 'OFF'}`,
-      description: inlineEnabled ? 'Click to disable ghost-text completions' : 'Click to enable ghost-text completions',
+      label: `$(sparkle) Inline Suggestions: ${inlineEnabled ? 'On' : 'Off'}`,
       action: 'toggleInline'
     });
-
-    if (separatorKind !== undefined) {
-      items.push({
-        label: 'Actions & Maintenance',
-        kind: separatorKind
-      });
-    }
-
     items.push({
-      label: '$(trash) Clear Suggestion Cache',
-      description: this.quotaManager ? `${this.quotaManager.cache.stats.hits} hits, ${this.quotaManager.cache.stats.requestsAvoided} avoided` : 'Clear in-memory suggestions',
-      action: 'clearCache'
+      label: `$(sync) Mode: ${modeName}`,
+      action: 'switchMode'
     });
-
     items.push({
-      label: '$(plug) Configure AI Provider API Key...',
-      description: 'Add or update API key in SecretStorage',
+      label: '$(graph) Usage',
+      action: 'openDashboard'
+    });
+    items.push({
+      label: '$(plus) Add / Configure Provider',
       action: 'configureProvider'
     });
 
-    items.push({
-      label: '$(graph) Open Usage Dashboard',
-      description: 'View token counts, velocity, and quota savings',
-      action: 'openDashboard'
-    });
-
-    items.push({
-      label: '$(refresh) Reset Rate Limit Cooldowns',
-      description: 'Clear cooldown timers across all providers',
-      action: 'resetRateLimits'
-    });
-
     const selected = await vscode.window.showQuickPick(items, {
-      placeHolder: 'Laven Assistant — Switch Provider or Adjust Quota Settings',
-      matchOnDescription: true,
-      matchOnDetail: true
+      placeHolder: 'Laven',
+      matchOnDescription: true
     });
 
     if (!selected || !selected.action) {

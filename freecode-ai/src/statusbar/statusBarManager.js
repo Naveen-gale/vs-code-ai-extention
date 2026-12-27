@@ -49,12 +49,10 @@ class StatusBarManager {
 
     const activeProvider = this.providerManager ? this.providerManager.getActiveProvider() : null;
     const inlineEnabled = this.quotaManager ? this.quotaManager.getConfig('enabled', true) : true;
-    const mode = this.quotaManager ? this.quotaManager.getCompletionMode() : 'hybrid';
-    const modeShort = mode.charAt(0).toUpperCase() + mode.slice(1);
 
     if (!activeProvider) {
-      this.statusBarItem.text = '$(sparkle) Laven: Configure';
-      this.statusBarItem.tooltip = 'Laven: Click to configure an AI provider';
+      this.statusBarItem.text = '$(sparkle) Laven';
+      this.statusBarItem.tooltip = 'Laven — Click to configure a provider';
       return;
     }
 
@@ -64,21 +62,40 @@ class StatusBarManager {
       try {
         const cfg = await this.providerManager.getProviderConfiguration(activeProvider);
         model = cfg ? cfg.model : null;
-      } catch (e) {}
+      } catch (_) {}
+    }
+
+    let configuredProviders = [];
+    if (this.providerManager && typeof this.providerManager.getConfiguredProviders === 'function') {
+      try {
+        const ids = await this.providerManager.getConfiguredProviders();
+        for (const pid of ids) {
+          const pMeta = PROVIDER_METADATA[pid] || { name: pid };
+          let pModel = null;
+          try {
+            const pCfg = await this.providerManager.getProviderConfiguration(pid);
+            pModel = pCfg ? pCfg.model : null;
+          } catch (_) {}
+          configuredProviders.push({
+            id: pid,
+            name: pMeta.name,
+            model: pModel,
+            isActive: pid === activeProvider
+          });
+        }
+      } catch (_) {}
     }
 
     const shortName = meta.name.replace(' (Local)', '').replace(' Workers AI', '').replace(' AI', '');
-    const shortModel = model ? (model.length > 14 ? model.slice(0, 12) + '…' : model) : '';
-    const modelTag = shortModel ? ` (${shortModel})` : '';
-
-    this.statusBarItem.text = `$(sparkle) Laven [${modeShort}]: ${shortName}${modelTag}`;
+    this.statusBarItem.text = `$(sparkle) Laven · ${shortName}`;
 
     const tooltipText = UsageDisplay.formatTooltip(
       activeProvider,
       model,
       this.usageTracker,
       inlineEnabled,
-      this.quotaManager
+      this.quotaManager,
+      configuredProviders
     );
 
     if (typeof vscode.MarkdownString === 'function') {
