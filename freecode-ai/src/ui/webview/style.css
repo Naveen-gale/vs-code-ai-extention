@@ -2710,3 +2710,137 @@ input:focus {
     padding: 8px 10px;
   }
 }
+
+/* First-Load Logo Splash Animation */
+.laven-splash {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-main);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3000;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.28s ease, visibility 0.28s ease;
+}
+
+.laven-splash.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.laven-splash-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.laven-splash-logo {
+  width: 44px;
+  height: 44px;
+  color: var(--text-main);
+}
+
+.laven-splash-logo .splash-bracket-l,
+.laven-splash-logo .splash-bracket-r,
+.laven-splash-logo .splash-slash {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: lavenDraw 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.laven-splash-logo .splash-bracket-r {
+  animation-delay: 0.08s;
+}
+
+.laven-splash-logo .splash-slash {
+  animation-delay: 0.16s;
+}
+
+.laven-splash-logo .splash-spark {
+  transform-origin: 15px 5px;
+  animation: lavenSparkPulse 1.15s ease-in-out infinite;
+}
+
+.laven-splash-logo .splash-dot {
+  animation: lavenDotFade 1.15s ease-in-out infinite;
+}
+
+.laven-splash-title {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-main);
+  opacity: 0;
+  animation: lavenTitleIn 0.4s ease 0.15s forwards;
+}
+
+.laven-splash-track {
+  width: 68px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  position: relative;
+}
+
+.laven-splash-bar {
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-muted);
+  animation: lavenLoadSlide 0.95s ease-in-out infinite;
+}
+
+@keyframes lavenDraw {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes lavenSparkPulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+@keyframes lavenDotFade {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@keyframes lavenTitleIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 0.9; transform: translateY(0); }
+}
+
+@keyframes lavenLoadSlide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .laven-splash-logo .splash-bracket-l,
+  .laven-splash-logo .splash-bracket-r,
+  .laven-splash-logo .splash-slash {
+    stroke-dashoffset: 0;
+    animation: none;
+  }
+  .laven-splash-logo .splash-spark,
+  .laven-splash-logo .splash-dot,
+  .laven-splash-bar {
+    animation: none;
+  }
+  .laven-splash-title {
+    opacity: 0.9;
+    animation: none;
+  }
+  .laven-splash-bar {
+    left: 0;
+    width: 100%;
+    opacity: 0.4;
+  }
+}
