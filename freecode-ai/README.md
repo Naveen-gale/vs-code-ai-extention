@@ -1,4 +1,4 @@
-# Laven (FreeCode AI)
+# Laven
 
 > **Privacy-First, Multi-LLM Autonomous Coding Assistant & Agent for Visual Studio Code.**  
 > Pure CommonJS JavaScript (zero TypeScript), supporting **12 AI providers** (including local Ollama and FreeLLMAPI), a **Stage 01–10 Autonomous Coding Agent** inside one unified Chat UI, **Universal Automatic Provider Failover**, **approval-gated file editing**, **3-mode terminal permissions**, debounced inline autocomplete, and encrypted `SecretStorage`.
@@ -17,6 +17,7 @@
 ## Table of Contents
 
 - [Overview](#overview)
+- [What Laven Is Good At (and What It Is Not)](#what-laven-is-good-at-and-what-it-is-not)
 - [Core Architecture (Stage 01–10 Agent)](#core-architecture-stage-0110-agent)
 - [12 Supported AI Providers](#12-supported-ai-providers)
 - [Key Features](#key-features)
@@ -41,6 +42,23 @@
 - **Stage 01–10 Autonomous Coding Agent** capable of project understanding, deep bug investigation, minimal approval-gated patching, terminal execution & repair loops, and automated test verification.
 - **Smart Inline Autocomplete (Ghost Text)** with adaptive debouncing, LRU caching, secret redaction, and local-first/hybrid/cloud quota strategies.
 - **Fast greeting handling** with a compact one-turn prompt, low output-token cap, short timeout, and at most one fallback provider.
+
+---
+
+## What Laven Is Good At (and What It Is Not)
+
+Laven is built in **plain JavaScript (CommonJS)** as a lightweight VS Code extension — not a native systems runtime like Rust — and is designed around free-tier and local LLM APIs. Be clear on where it shines and where it does not:
+
+### What Laven Does Well
+- **Code generation & quick edits**: generating functions, scripts, boilerplate, and localized file changes with diff previews (`+N / -M`).
+- **Inline completions & explanations**: fast ghost-text suggestions (local-first Ollama with cloud fallback) and concise bullet-point explanations.
+- **Multi-provider reliability**: switching across 12 configured providers (including FreeLLMAPI and Ollama) when a key fails, times out, or hits a rate limit.
+- **Simple workspace tasks**: reading files via `@` mentions, running basic terminal commands/tests with 3 permission modes (`Manual`, `Workspace Auto`, `Full Access`), and opening side-by-side `vscode.diff` views.
+
+### What Laven Is Not Built For
+- **Not a replacement for full-scale autonomous IDE agents (like Antigravity)**: it cannot reliably replace a dedicated native agent runtime with deep IDE orchestration.
+- **Deep, complex bug hunting across large projects**: multi-file architectural root-cause analysis and complex cross-module debugging still require a human developer (or a heavier agent platform).
+- **Generating entire production applications end-to-end**: scaffolding or maintaining a whole complex codebase autonomously from a single prompt is outside what a lightweight JS extension on free-tier APIs can do reliably.
 
 ---
 
