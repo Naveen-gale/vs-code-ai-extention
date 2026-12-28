@@ -1651,7 +1651,7 @@ class ChatProvider {
 
     if (!fallback) {
       vscode.window.showWarningMessage(
-        `Laven Test: ${failedMeta.name} simulated rate limit, but no other configured fallback provider was found. Please configure a secondary provider in the Providers tab to test switching.`
+        `Laven Test: ${failedMeta.name} simulated rate limit, but no other configured fallback provider was found. Add a secondary provider from the provider selector to test switching.`
       );
       return;
     }

@@ -125,7 +125,7 @@ class ModelDiscovery {
       return { models, live: models !== fallback };
     } catch (err) {
       const message = ModelDiscovery._redactApiKey(err?.message || String(err), options.apiKey);
-      console.warn(`FreeCode AI: Failed to fetch live models for ${providerId}, using default registry:`, message);
+      console.warn(`Laven: Failed to fetch live models for ${providerId}, using default registry:`, message);
       return { models: fallback, live: false };
     }
   }

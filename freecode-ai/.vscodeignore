@@ -1,4 +1,15 @@
 node_modules/**
 test/**
+agent/**
 .vscode/**
+.laven/**
+releases/**
 *.vsix
+.env
+.env.*
+*.log
+*.tmp
+*.bak
+.DS_Store
+CONTRIBUTING.md
+.gitignore

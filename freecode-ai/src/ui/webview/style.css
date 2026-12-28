@@ -29,6 +29,46 @@
   --radius: 8px;
 }
 
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --bg-main: var(--vscode-sideBar-background, #f6f6f7);
+  --bg-header: var(--vscode-sideBar-background, #f6f6f7);
+  --bg-surface: var(--vscode-sideBar-background, #f6f6f7);
+  --bg-elevated: #ffffff;
+  --bg-card: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.055);
+  --text-main: var(--vscode-foreground, #1f2328);
+  --text-muted: #59636e;
+  --border-subtle: rgba(0, 0, 0, 0.1);
+  --border-strong: rgba(0, 0, 0, 0.18);
+  --accent: #1d6fa5;
+  --accent-hover: #175c8a;
+  --diff-add: #1a7f37;
+  --diff-del: #cf222e;
+  --success: #1a7f37;
+  --danger: #cf222e;
+}
+
+body.vscode-light .message-bubble.user,
+body.vscode-high-contrast-light .message-bubble.user {
+  background: #eaecef;
+}
+
+body.vscode-light .changes-bar,
+body.vscode-light .chat-approval-bar,
+body.vscode-light .manage-modal-content,
+body.vscode-light .confirm-modal-box,
+body.vscode-light .stat-card {
+  background: #ffffff;
+}
+
+body.vscode-light .approval-command-box,
+body.vscode-light .approval-diff-preview,
+body.vscode-light .code-block-container {
+  background: #f6f8fa;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
