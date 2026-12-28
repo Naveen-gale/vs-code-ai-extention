@@ -1,20 +1,43 @@
 {
   "name": "laven",
   "displayName": "Laven",
-  "description": "A free-first AI coding assistant for Visual Studio Code.",
-  "version": "0.1.3",
+  "description": "Free-first multi-provider AI coding assistant with inline completions, automatic failover, and approval-gated workspace edits.",
+  "version": "0.1.0",
   "publisher": "naveen",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "homepage": "https://github.com/Naveen-gale/vs-code-ai-extention#readme",
+  "bugs": {
+    "url": "https://github.com/Naveen-gale/vs-code-ai-extention/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/Naveen-gale/vs-code-ai-extention.git"
+  },
+  "galleryBanner": {
+    "color": "#181818",
+    "theme": "dark"
   },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Other",
+    "AI",
+    "Chat",
     "Programming Languages",
     "Machine Learning"
+  ],
+  "keywords": [
+    "ai",
+    "coding assistant",
+    "autocomplete",
+    "ollama",
+    "gemini",
+    "groq",
+    "openrouter",
+    "multi-provider",
+    "failover",
+    "chat"
   ],
   "main": "./src/extension.js",
   "activationEvents": [
