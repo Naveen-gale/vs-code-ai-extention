@@ -21,6 +21,7 @@
   const btnUsageBack = document.getElementById('btn-usage-back');
   const modalProviderIcon = document.getElementById('modal-provider-icon');
   const atMentionMenu = document.getElementById('at-mention-menu');
+  const slashCmdMenu = document.getElementById('slash-cmd-menu');
   const permissionModeBtn = document.getElementById('btn-permission-mode');
   const permissionModeMenu = document.getElementById('permission-mode-menu');
   const permissionModeOptions = permissionModeMenu ? permissionModeMenu.querySelectorAll('.permission-mode-option') : [];
@@ -223,13 +224,118 @@
       if (atMentionMenu && atMentionMenu.style.display === 'flex' && !atMentionMenu.contains(e.target) && e.target !== promptInput) {
         closeAtMentionMenu();
       }
+      if (slashCmdMenu && slashCmdMenu.style.display === 'flex' && !slashCmdMenu.contains(e.target) && e.target !== promptInput) {
+        closeSlashCmdMenu();
+      }
     });
   } else {
     document.addEventListener('click', (e) => {
       if (atMentionMenu && atMentionMenu.style.display === 'flex' && !atMentionMenu.contains(e.target) && e.target !== promptInput) {
         closeAtMentionMenu();
       }
+      if (slashCmdMenu && slashCmdMenu.style.display === 'flex' && !slashCmdMenu.contains(e.target) && e.target !== promptInput) {
+        closeSlashCmdMenu();
+      }
     });
+  }
+
+  // Slash Search Command Autocomplete State & Helpers
+  const SLASH_COMMANDS = [
+    {
+      cmd: '/web search ',
+      label: '/web search',
+      desc: 'Search the web'
+    },
+    {
+      cmd: '/deep search ',
+      label: '/deep search',
+      desc: 'Deep research'
+    }
+  ];
+  let slashCmdOpen = false;
+  let slashCmdActiveIndex = 0;
+  let slashCmdItems = [];
+
+  function closeSlashCmdMenu() {
+    slashCmdOpen = false;
+    slashCmdActiveIndex = 0;
+    slashCmdItems = [];
+    if (slashCmdMenu) {
+      slashCmdMenu.style.display = 'none';
+      slashCmdMenu.innerHTML = '';
+    }
+  }
+
+  function renderSlashCmdMenu(queryText) {
+    if (!slashCmdMenu || !slashCmdOpen) return;
+    const q = String(queryText || '').trim().toLowerCase();
+    const filtered = SLASH_COMMANDS.filter((item) => {
+      if (!q || q === '/') return true;
+      return item.cmd.trim().toLowerCase().includes(q) || item.desc.toLowerCase().includes(q);
+    });
+    slashCmdItems = filtered;
+    if (filtered.length === 0) {
+      closeSlashCmdMenu();
+      return;
+    }
+    if (slashCmdActiveIndex >= filtered.length) slashCmdActiveIndex = 0;
+    if (slashCmdActiveIndex < 0) slashCmdActiveIndex = 0;
+
+    slashCmdMenu.innerHTML = '';
+
+    filtered.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `slash-cmd-item${idx === slashCmdActiveIndex ? ' active' : ''}`;
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', idx === slashCmdActiveIndex ? 'true' : 'false');
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'slash-cmd-name';
+      nameEl.textContent = item.label;
+      btn.appendChild(nameEl);
+
+      const descEl = document.createElement('span');
+      descEl.className = 'slash-cmd-desc';
+      descEl.textContent = item.desc;
+      btn.appendChild(descEl);
+
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        insertSlashCmd(item);
+      });
+      slashCmdMenu.appendChild(btn);
+    });
+    slashCmdMenu.style.display = 'flex';
+  }
+
+  function insertSlashCmd(item) {
+    if (!promptInput || !item) return;
+    promptInput.value = item.cmd;
+    const pos = item.cmd.length;
+    if (typeof promptInput.setSelectionRange === 'function') {
+      promptInput.setSelectionRange(pos, pos);
+    }
+    promptInput.style.height = 'auto';
+    promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px';
+    closeSlashCmdMenu();
+    promptInput.focus();
+  }
+
+  function updateSlashCmdFromInput() {
+    if (!promptInput || atMentionOpen) {
+      if (slashCmdOpen) closeSlashCmdMenu();
+      return;
+    }
+    const raw = promptInput.value || '';
+    if (!raw.startsWith('/') || /^\/(?:web|deep)\s+search\s+/i.test(raw) || raw.includes('\n')) {
+      if (slashCmdOpen) closeSlashCmdMenu();
+      return;
+    }
+    const justOpened = !slashCmdOpen;
+    slashCmdOpen = true;
+    if (justOpened) slashCmdActiveIndex = 0;
+    renderSlashCmdMenu(raw);
   }
 
   // @ File Mention Autocomplete State & Helpers
@@ -881,10 +987,30 @@
 
   function formatInline(text) {
     let s = escapeHtml(text);
+    const codeTokens = [];
+    s = s.replace(/`([^`]+?)`/g, (match, code) => {
+      const token = `\u0000CODE_${codeTokens.length}\u0000`;
+      codeTokens.push(`<code class="md-inline-code">${code}</code>`);
+      return token;
+    });
+    const linkTokens = [];
+    s = s.replace(/\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*)\)/gi, (match, label, rawUrl) => {
+      if (!/^https?:\/\//i.test(rawUrl) || /&quot;|&#39;|&#039;|&lt;|&gt;|[\s<>"']/i.test(rawUrl)) {
+        return match;
+      }
+      const token = `\u0000LINK_${linkTokens.length}\u0000`;
+      linkTokens.push(`<a class="md-link" href="${rawUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+      return token;
+    });
     s = s.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
     s = s.replace(/\*\*(.+?)\*\*/g, '<strong class="md-bold">$1</strong>');
     s = s.replace(/(^|[^\*])\*([^\*]+?)\*([^\*]|$)/g, '$1<em class="md-italic">$2</em>$3');
-    s = s.replace(/`([^`]+?)`/g, '<code class="md-inline-code">$1</code>');
+    for (let i = 0; i < linkTokens.length; i++) {
+      s = s.replace(`\u0000LINK_${i}\u0000`, () => linkTokens[i]);
+    }
+    for (let i = 0; i < codeTokens.length; i++) {
+      s = s.replace(`\u0000CODE_${i}\u0000`, () => codeTokens[i]);
+    }
     return s;
   }
 
@@ -1632,6 +1758,35 @@
         return;
       }
 
+      if (slashCmdOpen && slashCmdItems.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          slashCmdActiveIndex = (slashCmdActiveIndex + 1) % slashCmdItems.length;
+          renderSlashCmdMenu(promptInput.value);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          slashCmdActiveIndex = (slashCmdActiveIndex - 1 + slashCmdItems.length) % slashCmdItems.length;
+          renderSlashCmdMenu(promptInput.value);
+          return;
+        }
+        if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+          e.preventDefault();
+          insertSlashCmd(slashCmdItems[slashCmdActiveIndex]);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSlashCmdMenu();
+          return;
+        }
+      } else if (slashCmdOpen && e.key === 'Escape') {
+        e.preventDefault();
+        closeSlashCmdMenu();
+        return;
+      }
+
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendMessage();
@@ -1642,10 +1797,12 @@
       promptInput.style.height = 'auto';
       promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px';
       updateAtMentionFromInput();
+      updateSlashCmdFromInput();
     });
 
     promptInput.addEventListener('click', () => {
       if (atMentionOpen) updateAtMentionFromInput();
+      if (slashCmdOpen) updateSlashCmdFromInput();
     });
   }
 

@@ -680,6 +680,17 @@ body {
   color: var(--text-main);
 }
 
+.md-link {
+  color: var(--accent-hover, var(--accent));
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.12s ease;
+}
+
+.md-link:hover {
+  border-bottom-color: currentColor;
+}
+
 .md-quote {
   margin: 8px 0;
   padding: 4px 10px;
@@ -1676,6 +1687,68 @@ body {
   font-size: 11px;
   color: var(--text-muted);
   text-align: center;
+}
+
+/* Slash Search Command Autocomplete Menu */
+.slash-cmd-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 10px;
+  right: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  padding: 4px;
+  z-index: 66;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slash-cmd-header {
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 3px 6px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 2px;
+}
+
+.slash-cmd-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 6px 8px;
+  cursor: pointer;
+  color: var(--text-main);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: inherit;
+}
+
+.slash-cmd-item:hover,
+.slash-cmd-item.active {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.slash-cmd-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.slash-cmd-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .input-row {
