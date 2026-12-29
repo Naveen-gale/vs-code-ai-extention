@@ -15,6 +15,14 @@ const { classifyIntent, IntentRoute } = require('../agent/intentRouter');
 const { AGENT_STATES } = require('../agent/agentStates');
 const { ReportGenerator } = require('../agent/reportGenerator');
 const { fileTools } = require('../agent/tools/fileTools');
+const {
+  parseSearchCommand,
+  runWebSearch,
+  buildSearchCandidates,
+  classifySearchError,
+  formatSearchErrorMarkdown
+} = require('../tools/webSearchService');
+const { runDeepSearch } = require('../tools/deepSearchGraph');
 
 class ChatProvider {
   /**
@@ -793,6 +801,14 @@ class ChatProvider {
         } catch (_) {}
       }
 
+      // Handle native /web search and /deep search commands before normal Chat/Agent routing
+      const searchCmd = retryDepth === 0 ? parseSearchCommand(trimmed) : null;
+      if (searchCmd) {
+        await this._handleSearchCommand(trimmed, searchCmd);
+        statusCleared = true;
+        return;
+      }
+
       // 2. Local zero-LLM intent routing between Chat, Coding Agent, and Clarification
       if (this.agentController && retryDepth === 0 && trimmed.length > 0) {
         const wsRoot = this._getWorkspaceRoot();
@@ -1035,6 +1051,250 @@ class ChatProvider {
       }
     } finally {
       if (activeChatSignal && this._chatAbortController && this._chatAbortController.signal === activeChatSignal) {
+        this._chatAbortController = null;
+      }
+      if (!statusCleared) {
+        this.postMessage({ type: 'status', status: 'ready' });
+      }
+    }
+  }
+
+  async _handleSearchCommand(rawUserText, searchCmd) {
+    const providerId = this.chatController ? this.chatController.activeProvider : null;
+    const modelId = this.chatController ? this.chatController.activeModel : null;
+
+    if (this.chatController && typeof this.chatController.recordConversationMessage === 'function') {
+      await this.chatController.recordConversationMessage({
+        role: 'user',
+        content: rawUserText
+      });
+    }
+
+    if (this._chatAbortController) {
+      try { this._chatAbortController.abort(); } catch (_) {}
+    }
+    this._chatAbortController = new AbortController();
+    const searchSignal = this._chatAbortController.signal;
+
+    let statusCleared = false;
+    const isDeep = searchCmd.mode === 'deep';
+    const label = isDeep ? 'Deep Search' : 'Web Search';
+    const attempts = [];
+
+    try {
+      if (searchCmd.missingQuery) {
+        const missingResult = isDeep
+          ? await runDeepSearch({ query: '' })
+          : await runWebSearch({ query: '' });
+        const payload = {
+          role: 'assistant',
+          content: missingResult.markdown,
+          provider: providerId,
+          model: modelId,
+          error: false
+        };
+        const msg = (this.chatController && typeof this.chatController.recordConversationMessage === 'function')
+          ? await this.chatController.recordConversationMessage(payload)
+          : payload;
+        this.postMessage({ type: 'messageAdded', message: msg });
+        if (typeof this.sendChatHistory === 'function') await this.sendChatHistory();
+        this.postMessage({ type: 'status', status: 'ready' });
+        statusCleared = true;
+        return;
+      }
+
+      const configuredProviders = (this.providerManager && typeof this.providerManager.getConfiguredProviders === 'function')
+        ? await this.providerManager.getConfiguredProviders()
+        : [];
+      const candidates = await buildSearchCandidates({
+        activeProvider: providerId,
+        activeModel: modelId,
+        configuredProviders,
+        getProviderConfig: (this.providerManager && typeof this.providerManager.getProviderConfiguration === 'function')
+          ? (pid) => this.providerManager.getProviderConfiguration(pid)
+          : null,
+        getApiKey: this.secretManager
+          ? (pid) => this.secretManager.getApiKey(pid)
+          : null
+      });
+
+      let result = null;
+      let winner = null;
+      let lastError = null;
+
+      if (candidates.length === 0) {
+        result = isDeep
+          ? await runDeepSearch({ query: searchCmd.query, providerId, model: modelId, apiKey: null })
+          : await runWebSearch({ query: searchCmd.query, providerId, model: modelId, apiKey: null });
+      } else {
+        const { ProviderFactory } = isDeep ? require('../providers/providerFactory') : { ProviderFactory: null };
+        for (let i = 0; i < candidates.length; i++) {
+          const cand = candidates[i];
+          const isFallback = i > 0;
+          this.postMessage({
+            type: 'status',
+            status: 'thinking',
+            isAgent: false,
+            cancellable: true,
+            message: isFallback
+              ? `Retrying ${label} via ${cand.providerName} (${cand.model})...`
+              : `${isDeep ? 'Deep Search' : 'Searching'} via ${cand.providerName} (${cand.model})...`
+          });
+
+          try {
+            const out = isDeep
+              ? await runDeepSearch({
+                query: searchCmd.query,
+                providerId: cand.providerId,
+                model: cand.model,
+                apiKey: cand.apiKey,
+                baseUrl: cand.baseUrl,
+                signal: searchSignal,
+                onProgress: (message) => {
+                  this.postMessage({
+                    type: 'status',
+                    status: 'thinking',
+                    isAgent: false,
+                    cancellable: true,
+                    message
+                  });
+                },
+                synthesizeFn: async ({ prompt, signal }) => {
+                  const synthProvider = ProviderFactory.create(cand.providerId, {
+                    apiKey: cand.apiKey,
+                    model: cand.model,
+                    baseUrl: cand.baseUrl,
+                    endpoint: cand.baseUrl
+                  });
+                  const synthOut = await synthProvider.complete(
+                    [{ role: 'user', content: prompt }],
+                    { signal, maxTokens: 900, temperature: 0.2 }
+                  );
+                  return {
+                    text: synthOut && typeof synthOut.text === 'string' ? synthOut.text : '',
+                    usage: synthOut && synthOut.usage ? synthOut.usage : null
+                  };
+                }
+              })
+              : await runWebSearch({
+                query: searchCmd.query,
+                providerId: cand.providerId,
+                model: cand.model,
+                apiKey: cand.apiKey,
+                baseUrl: cand.baseUrl,
+                signal: searchSignal
+              });
+
+            if (out && out.ok) {
+              result = out;
+              winner = cand;
+              break;
+            }
+
+            if (isDeep && out && out.error === 'DEEP_SEARCH_NO_VERIFIED_RESULTS' && Array.isArray(out.errors) && out.errors.length > 0) {
+              const firstReason = out.errors[0].reason || 'No verified results';
+              const wrappedErr = new Error(firstReason);
+              attempts.push({ ...cand, error: wrappedErr });
+              lastError = wrappedErr;
+              const info = classifySearchError(wrappedErr);
+              if (i < candidates.length - 1 && (info.retryable || candidates[i + 1].providerId !== cand.providerId)) {
+                continue;
+              }
+            }
+
+            result = out;
+            winner = cand;
+            break;
+          } catch (err) {
+            if (searchSignal.aborted || err?.name === 'AbortError' || err?.code === 'CANCELLED') {
+              throw err;
+            }
+            attempts.push({ ...cand, error: err });
+            lastError = err;
+            const info = classifySearchError(err);
+            const nextCand = candidates[i + 1];
+            const canTryNext = Boolean(nextCand) && (info.retryable || (info.kind === 'auth' && nextCand.providerId !== cand.providerId));
+            if (canTryNext) {
+              continue;
+            }
+            break;
+          }
+        }
+      }
+
+      if (!result && lastError) {
+        throw lastError;
+      }
+
+      if (result.ok && result.usage && this.usageTracker && typeof this.usageTracker.recordSuccess === 'function') {
+        try {
+          await this.usageTracker.recordSuccess(
+            result.provider || (winner && winner.providerId) || providerId,
+            result.model || (winner && winner.model) || modelId,
+            result.usage,
+            { tokensSaved: 0 }
+          );
+        } catch (_) {}
+      }
+
+      const isHardError = !result.ok && !result.unsupported && result.error !== 'MISSING_QUERY';
+      const usedNote = (result.ok && attempts.length > 0 && winner)
+        ? `\n\n- *Via ${winner.providerName} (\`${winner.model}\`)*`
+        : '';
+      const finalMarkdown = result.ok
+        ? `${result.markdown}${usedNote}`
+        : (result.error === 'DEEP_SEARCH_NO_VERIFIED_RESULTS' && attempts.length > 0
+          ? formatSearchErrorMarkdown(lastError, { isDeep, attempts })
+          : result.markdown);
+
+      const assistantPayload = {
+        role: 'assistant',
+        content: finalMarkdown,
+        provider: result.provider || (winner && winner.providerId) || providerId,
+        model: result.model || (winner && winner.model) || modelId,
+        usage: result.usage || null,
+        error: isHardError
+      };
+
+      let assistantMsg = assistantPayload;
+      if (this.chatController && typeof this.chatController.recordConversationMessage === 'function') {
+        assistantMsg = await this.chatController.recordConversationMessage(assistantPayload);
+      }
+
+      this.postMessage({ type: 'messageAdded', message: assistantMsg });
+      if (typeof this.sendChatHistory === 'function') {
+        await this.sendChatHistory();
+      }
+      this.postMessage({ type: 'status', status: 'ready' });
+      statusCleared = true;
+    } catch (err) {
+      if (searchSignal.aborted || err?.name === 'AbortError' || err?.code === 'CANCELLED') {
+        this.postMessage({ type: 'status', status: 'ready' });
+        statusCleared = true;
+        return;
+      }
+
+      const errMarkdown = formatSearchErrorMarkdown(err, { isDeep, attempts });
+      let assistantMsg = {
+        role: 'assistant',
+        content: errMarkdown,
+        provider: providerId,
+        model: modelId,
+        error: true
+      };
+      if (this.chatController && typeof this.chatController.recordConversationMessage === 'function') {
+        try {
+          assistantMsg = await this.chatController.recordConversationMessage(assistantMsg);
+        } catch (_) {}
+      }
+      this.postMessage({ type: 'messageAdded', message: assistantMsg });
+      if (typeof this.sendChatHistory === 'function') {
+        await this.sendChatHistory();
+      }
+      this.postMessage({ type: 'status', status: 'ready' });
+      statusCleared = true;
+    } finally {
+      if (this._chatAbortController && this._chatAbortController.signal === searchSignal) {
         this._chatAbortController = null;
       }
       if (!statusCleared) {
