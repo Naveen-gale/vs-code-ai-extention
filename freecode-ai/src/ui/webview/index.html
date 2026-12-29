@@ -195,6 +195,7 @@
     <!-- Input Area -->
     <footer class="input-area">
       <div id="at-mention-menu" class="at-mention-menu" role="listbox" aria-label="Mention workspace file" style="display: none;"></div>
+      <div id="slash-cmd-menu" class="slash-cmd-menu" role="listbox" aria-label="Search commands" style="display: none;"></div>
       <div id="composer-provider-menu" class="composer-provider-menu" role="menu" aria-label="Switch AI Provider" style="display: none;">
         <div class="provider-menu-header">
           <span>Model &amp; Provider</span>
@@ -228,7 +229,7 @@
         </button>
       </div>
       <div class="composer-card">
-        <textarea id="prompt-input" rows="2" placeholder="Ask anything, @ to mention a file..."></textarea>
+        <textarea id="prompt-input" rows="2" placeholder="Ask anything, @ to mention a file, /web search or /deep search..."></textarea>
         <div class="composer-footer-row">
           <div class="composer-left-controls">
             <button id="composer-provider-btn" type="button" class="composer-provider-btn" title="Select or configure AI provider &amp; model" aria-label="Select AI provider and model">
