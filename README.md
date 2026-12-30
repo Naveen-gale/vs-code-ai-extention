@@ -159,7 +159,7 @@ Since you already have a Marketplace publisher account, follow these exact steps
 Confirm these fields before packaging:
 - `"name": "laven"`
 - `"displayName": "Laven"`
-- `"publisher": "naveen"` (must match your exact Publisher ID at https://marketplace.visualstudio.com/manage)
+- `"publisher": "NaveenGalennaver"` (must match your exact Publisher ID at https://marketplace.visualstudio.com/manage)
 - `"version": "0.1.0"` — **if `0.1.0` is already live on Marketplace, bump it to `"0.1.1"` first** (and update `freecode-ai/CHANGELOG.md`).
 - `"icon": "media/icon.png"` (128×128 PNG)
 
@@ -188,7 +188,7 @@ Open VS Code, verify the Laven sidebar loads, chat works, `/` shows `/web search
 
 ### Step 5 — Sign In with `vsce` (skip if already logged in with a valid PAT)
 ```powershell
-npx @vscode/vsce login naveen
+npx @vscode/vsce login NaveenGalennaver
 ```
 Paste your Azure DevOps PAT (created at https://dev.azure.com → **User Settings → Personal access tokens → New Token**, Organization: **All accessible organizations**, Scope: **Custom defined → Marketplace → Manage**).
 
@@ -201,11 +201,11 @@ npx @vscode/vsce publish --packagePath ../releases/laven-0.1.0.vsix
 
 **Option B — Web Upload (no PAT needed):**
 1. Open https://marketplace.visualstudio.com/manage
-2. Click **New extension → Visual Studio Code** (or click `⋯ → Update` if updating an existing `naveen.laven` listing).
+2. Click **New extension → Visual Studio Code** (or click `⋯ → Update` if updating an existing `NaveenGalennaver.laven` listing).
 3. Drag and drop `releases/laven-0.1.0.vsix`.
 
 ### Step 7 — Verify Live & Push Release to Git
-1. Wait 2–5 minutes for Marketplace verification, then confirm your listing at `https://marketplace.visualstudio.com/items?itemName=naveen.laven`.
+1. Wait 2–5 minutes for Marketplace verification, then confirm your listing at `https://marketplace.visualstudio.com/items?itemName=NaveenGalennaver.laven`.
 2. Push your local commits and tag the release:
 ```powershell
 cd ..
@@ -218,8 +218,8 @@ git push origin v0.1.0
 
 | Error | Fix |
 | :--- | :--- |
-| `401 Unauthorized` / `Access Denied` | PAT expired, missing **Marketplace → Manage**, or org is not **All accessible organizations**. Create a fresh PAT and run `npx @vscode/vsce login naveen`. |
-| `Publisher 'naveen' not found` | Make sure `"publisher"` in `freecode-ai/package.json` matches your Marketplace Publisher ID exactly. |
+| `401 Unauthorized` / `Access Denied` | PAT expired, missing **Marketplace → Manage**, or org is not **All accessible organizations**. Create a fresh PAT and run `npx @vscode/vsce login NaveenGalennaver`. |
+| `Publisher 'NaveenGalennaver' not found` | Make sure `"publisher"` in `freecode-ai/package.json` matches your Marketplace Publisher ID exactly. |
 | `Version 0.1.0 already exists` | Bump `"version"` in `freecode-ai/package.json` (e.g. `0.1.1`), rebuild `.vsix`, and publish again. |
 | `Icon must be a PNG` / missing docs | Keep `freecode-ai/media/icon.png`, `freecode-ai/LICENSE`, `freecode-ai/README.md`, and `freecode-ai/CHANGELOG.md`. |
 

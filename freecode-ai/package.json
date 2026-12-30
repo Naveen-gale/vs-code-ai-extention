@@ -3,7 +3,7 @@
   "displayName": "Laven",
   "description": "Free-first multi-provider AI coding assistant with inline completions, automatic failover, and approval-gated workspace edits.",
   "version": "0.1.0",
-  "publisher": "naveen",
+  "publisher": "NaveenGalennaver",
   "license": "MIT",
   "icon": "media/icon.png",
   "homepage": "https://github.com/Naveen-gale/vs-code-ai-extention#readme",
