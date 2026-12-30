@@ -104,7 +104,7 @@ VS Code Editor / Unified Laven Chat UI
 | # | Provider | Type | Default / Example Model | Free Tier |
 | :-: | :--- | :--- | :--- | :---: |
 | 1 | **FreeLLMAPI** | Local Gateway (`http://127.0.0.1:31415/v1`) | `auto` / `auto:fast` / `auto:smart` | Yes (Local Router) |
-| 2 | **Google Gemini** | Cloud API | `gemini-1.5-flash` | Yes |
+| 2 | **Google Gemini** | Cloud API | `gemini-3.5-flash-lite` | Yes |
 | 3 | **Groq** | Cloud Ultra-Fast | `llama-3.3-70b-versatile` | Yes |
 | 4 | **OpenRouter** | Multi-Model Gateway | `meta-llama/llama-3.3-70b-instruct:free` | Yes (Free Models) |
 | 5 | **Mistral AI** | Cloud API | `codestral-latest` / `mistral-small-latest` | Paid / Tiered |
@@ -291,7 +291,7 @@ Run all suites from `freecode-ai/`:
 npm test
 ```
 
-The `package.json` `"test"` script executes **26 sequential suites**:
+The `package.json` `"test"` script executes **28 sequential suites**:
 1. `day1.test.js` — Activation, sidebar registration, core commands
 2. `upgrade.test.js` — SecretManager, ModelRegistry, LimitTracker, UsageTracker
 3. `multiProvider.test.js` — Multi-provider isolation & switching
@@ -318,8 +318,8 @@ The `package.json` `"test"` script executes **26 sequential suites**:
 24. `stage08BugInvestigation.test.js` — Stage 08 read-only RCA & evidence
 25. `stage09IntelligentImplementation.test.js` — Stage 09 implementation & repair
 26. `stage10AutomatedTesting.test.js` — Stage 10 test discovery, repair & verification
-
-*(Plus additional targeted regression checks in `test/finalBugFixesAndLatency.test.js`.)*
+27. `finalBugFixesAndLatency.test.js` — Regression fixes, latency caps, `@` file mentions & Full Access checks
+28. `webSearchAndDeepSearch.test.js` — Native `/web search`, `/deep search`, quota failover, safe links & compact tool popup
 
 ---
 
