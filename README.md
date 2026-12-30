@@ -22,6 +22,7 @@
 - **12 AI Provider Adapters** with encrypted `SecretStorage`, priority ordering, automatic model discovery, cooldowns, circuit breakers, and universal cross-provider failover.
 - **Stage 01–10 Autonomous Coding Agent** covering project understanding, deep bug investigation, minimal approval-gated patching, terminal execution & recovery loops, and automated test verification.
 - **Smart Inline Autocomplete (Ghost Text)** with adaptive debouncing, LRU caching, secret redaction, and `hybrid` / `local` / `cloud` quota strategies.
+- **Native Web Search & Deep Search** (`/web search <query>` and `/deep search <topic>`) using your existing OpenAI, Google Gemini, or Groq GPT-OSS key — zero extra search-API keys, strict verified citations, automatic quota fallback, and clickable external links.
 
 For full implementation details, see [freecode-ai/README.md](freecode-ai/README.md).
 
@@ -69,7 +70,7 @@ All workspace tasks run sequentially behind the unified Chat sidebar:
 | # | Provider | Type | Default / Example Model | Free Tier |
 | :-: | :--- | :--- | :--- | :---: |
 | 1 | **FreeLLMAPI** | Local Gateway (`http://127.0.0.1:31415/v1`) | `auto` / `auto:fast` / `auto:smart` | Yes (Local Router) |
-| 2 | **Google Gemini** | Cloud API | `gemini-1.5-flash` | Yes |
+| 2 | **Google Gemini** | Cloud API | `gemini-3.5-flash-lite` | Yes |
 | 3 | **Groq** | Cloud Ultra-Fast | `llama-3.3-70b-versatile` | Yes |
 | 4 | **OpenRouter** | Multi-Model Gateway | `meta-llama/llama-3.3-70b-instruct:free` | Yes (Free Models) |
 | 5 | **Mistral AI** | Cloud API | `codestral-latest` / `mistral-small-latest` | Paid / Tiered |
@@ -80,6 +81,25 @@ All workspace tasks run sequentially behind the unified Chat sidebar:
 | 10 | **DeepSeek** | Cloud API | `deepseek-chat` | Paid |
 | 11 | **Hugging Face** | Cloud Inference | `meta-llama/Llama-3.2-3B-Instruct` | Yes |
 | 12 | **OpenAI** | Cloud API | `gpt-4o-mini` | Paid |
+
+---
+
+## Native Web Search & Deep Search
+
+Type `/` in the chat input to open the quick tool menu:
+
+- **`/web search <query>`** — Single-step live web search with verified citations (retries once with a broadened query if an entity/person query returns empty results).
+- **`/deep search <topic>`** — Multi-step CommonJS research graph (`plan -> search -> synthesize`) running up to 3 adaptive sub-queries, deduplicating URLs, and appending verified **Sources** automatically.
+
+| Provider | API | Supported Models |
+| :--- | :--- | :--- |
+| **OpenAI** | Responses API (`/responses`) | `gpt-4o*`, `gpt-4.1*`, `gpt-5*`, `gpt-6*`, `o3*`, `o4*` |
+| **Google Gemini** | `generateContent` (`google_search`) | `gemini-2.0-*`, `gemini-2.5-*`, `gemini-3*`, `gemini-4*` (auto-falls back to `gemini-2.5-flash-lite` on Gemini 3+ quota errors) |
+| **Groq** | Chat Completions (`browser_search`) | `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `openai/gpt-oss-safeguard-20b` |
+
+- No separate Tavily/Brave key or backend server is required.
+- Unsupported providers (Ollama, FreeLLMAPI, OpenRouter, etc.) return a clear notice instead of fabricating unverified web results.
+- On HTTP 429/quota errors, Laven tries configured fallback search-capable models/providers without changing your active chat model.
 
 ---
 
@@ -126,14 +146,90 @@ npm test
 
 - **Local debugging**: Open in VS Code and press **`F5`** (`Run Laven Extension`); use `Run Laven Extension (Isolated Test Profile)` to test in the separate temporary profile.
 - **Configuration defaults**: `laven.inline.debounceMs = 150`, `maxInputTokens = 800`, `maxOutputTokens = 48`, `maxConcurrentRequests = 2`, `completionMode = "hybrid"`.
-- **Automated suites**: 26 sequential suites in `freecode-ai/package.json` (`day1` through `stage10AutomatedTesting`) plus `finalBugFixesAndLatency.test.js`.
-- **Packaging**: `cd freecode-ai && npx @vscode/vsce package`.
+- **Automated suites**: **28 sequential suites** in `freecode-ai/package.json` (`day1` through `stage10AutomatedTesting`, `finalBugFixesAndLatency.test.js`, and `webSearchAndDeepSearch.test.js`).
+- **Packaging**: `cd freecode-ai && npx @vscode/vsce package --out ../releases/laven-0.1.0.vsix`.
+
+---
+
+## Publish to VS Code Marketplace (Step-by-Step Today)
+
+Since you already have a Marketplace publisher account, follow these exact steps from the repository root. Never commit or paste your PAT or API keys into Git.
+
+### Step 1 — Check `freecode-ai/package.json`
+Confirm these fields before packaging:
+- `"name": "laven"`
+- `"displayName": "Laven"`
+- `"publisher": "naveen"` (must match your exact Publisher ID at https://marketplace.visualstudio.com/manage)
+- `"version": "0.1.0"` — **if `0.1.0` is already live on Marketplace, bump it to `"0.1.1"` first** (and update `freecode-ai/CHANGELOG.md`).
+- `"icon": "media/icon.png"` (128×128 PNG)
+
+### Step 2 — Run Final Tests & Inspect Package Contents
+```powershell
+cd freecode-ai
+npm test
+npx @vscode/vsce ls
+```
+Verify:
+- `npm test` finishes with exit code `0` (28/28 suites passing).
+- `vsce ls` does **not** include `.env`, `node_modules/`, `test/`, `agent/`, or `*.vsix`.
+
+### Step 3 — Build the Fresh `.vsix` Package
+```powershell
+npx @vscode/vsce package --out ../releases/laven-0.1.0.vsix
+```
+*(If you bumped the version to `0.1.1`, change the filename to `laven-0.1.1.vsix`.)*
+
+### Step 4 — Optional Local Smoke Test
+Install the exact packaged `.vsix` before uploading:
+```powershell
+code --install-extension ..\releases\laven-0.1.0.vsix --force
+```
+Open VS Code, verify the Laven sidebar loads, chat works, `/` shows `/web search` & `/deep search`, and `@` mentions workspace files.
+
+### Step 5 — Sign In with `vsce` (skip if already logged in with a valid PAT)
+```powershell
+npx @vscode/vsce login naveen
+```
+Paste your Azure DevOps PAT (created at https://dev.azure.com → **User Settings → Personal access tokens → New Token**, Organization: **All accessible organizations**, Scope: **Custom defined → Marketplace → Manage**).
+
+### Step 6 — Publish Today (Choose Option A or B)
+
+**Option A — CLI (fastest):**
+```powershell
+npx @vscode/vsce publish --packagePath ../releases/laven-0.1.0.vsix
+```
+
+**Option B — Web Upload (no PAT needed):**
+1. Open https://marketplace.visualstudio.com/manage
+2. Click **New extension → Visual Studio Code** (or click `⋯ → Update` if updating an existing `naveen.laven` listing).
+3. Drag and drop `releases/laven-0.1.0.vsix`.
+
+### Step 7 — Verify Live & Push Release to Git
+1. Wait 2–5 minutes for Marketplace verification, then confirm your listing at `https://marketplace.visualstudio.com/items?itemName=naveen.laven`.
+2. Push your local commits and tag the release:
+```powershell
+cd ..
+git push origin main
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+### Quick Fixes for Common Publish Errors
+
+| Error | Fix |
+| :--- | :--- |
+| `401 Unauthorized` / `Access Denied` | PAT expired, missing **Marketplace → Manage**, or org is not **All accessible organizations**. Create a fresh PAT and run `npx @vscode/vsce login naveen`. |
+| `Publisher 'naveen' not found` | Make sure `"publisher"` in `freecode-ai/package.json` matches your Marketplace Publisher ID exactly. |
+| `Version 0.1.0 already exists` | Bump `"version"` in `freecode-ai/package.json` (e.g. `0.1.1`), rebuild `.vsix`, and publish again. |
+| `Icon must be a PNG` / missing docs | Keep `freecode-ai/media/icon.png`, `freecode-ai/LICENSE`, `freecode-ai/README.md`, and `freecode-ai/CHANGELOG.md`. |
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the standalone quick-reference checklist.
 
 ---
 
 ## Branch Note
 
-Completed features (Stage 01–10 agent, provider failover, `@` file mentions, Full Access fixes, final flat UI redesign, status bar row graph, and concise bullet-point output) are integrated into `main`.
+All completed features (Stage 01–10 agent, provider failover, `@` file mentions, Full Access fixes, final flat UI redesign, status bar row graph, concise bullet-point output, and native `/web search` & `/deep search` tools) are integrated into `main`.
 
 ## Contributing & License
 
